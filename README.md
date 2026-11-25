@@ -7,9 +7,11 @@ train on your own examples turns fingerprints into class probabilities; and
 a careful *self-improvement loop* retrains the judge on new confirmed examples
 — and only keeps the new judge if it is measurably better.
 
-> **Status: lab project, under construction.** The design below is decided
-> and every number in this README was measured. The library code is being
-> written now (see [Roadmap](#roadmap)); the API shown is the planned one.
+> **Status: lab project, version 0.1.0.dev0.** The library works end to end
+> and every number in this README was measured — including a full run on
+> real data ([End-to-end on real data](#end-to-end-on-real-data)). Not yet
+> released: the eye file is not published, so for now it is built locally
+> with `tools/build_eye.py` (see [Using it](#using-it)).
 
 ```
  images ──► EYE (SigLIP 2, frozen) ──► fingerprints ──► JUDGE (yours) ──► {class: probability}
@@ -38,10 +40,12 @@ a careful *self-improvement loop* retrains the judge on new confirmed examples
 3. [The lab notebook: what we tried and measured](#the-lab-notebook)
 4. [Fixed parameters](#fixed-parameters)
 5. [What a task looks like on disk](#what-a-task-looks-like-on-disk)
-6. [Planned API](#planned-api)
-7. [Limits](#limits-read-before-using)
-8. [Roadmap](#roadmap)
-9. [Credits and licences](#credits-and-licences)
+6. [Using it](#using-it)
+7. [End-to-end on real data](#end-to-end-on-real-data)
+8. [Limits](#limits-read-before-using)
+9. [Development](#development)
+10. [Roadmap](#roadmap)
+11. [Credits and licences](#credits-and-licences)
 
 ---
 
@@ -166,8 +170,10 @@ safe choice with a few hundred examples.
 Only the judge is trained. Steps:
 
 1. **Check the data.** Every class needs at least 20 examples (warning
-   below 50). An *example* is a set of images with one label (e.g. 3 frames
-   of one video); a *group* is optional (e.g. the evening it comes from).
+   below 50). An *example* is a set of 1 to N images with one label (e.g. 3
+   frames of one video; N is chosen when the task is created, and a very
+   short video may give fewer frames); a *group* is optional (e.g. the
+   evening it comes from) and is used for per-group metrics.
 2. **Split 70 / 15 / 15** into *training*, *validation* and *test*,
    **by example** (frames of the same video never end up in different
    parts — they are near-duplicates and would inflate the scores), stratified
@@ -194,7 +200,9 @@ Only the judge is trained. Steps:
    threshold of 50 / 60 / 70 / 80 %, this many would be decided and this
    many wrong"* — so the app can choose its own threshold.
 7. **Save** the judge as a new version (weights + a JSON with its metrics,
-   the data it was trained on and the eye it belongs to).
+   the data it was trained on and the eye it belongs to). The saved judge is
+   the one trained on the **training part only**; validation and test are
+   never learned from.
 
 ### 5. Self-improvement
 
@@ -348,30 +356,115 @@ ever replaced.
 
 ---
 
-## Planned API
+## Using it
 
-*(Being implemented — names may still change.)*
+### Install
+
+```bash
+uv add fast-classifier            # or pip, once published: pulls onnxruntime, numpy, Pillow — never PyTorch
+fast-classifier eye install <folder>        # an eye folder (e.g. an unpacked release)
+fast-classifier eye download <url>          # or straight from a URL (resumable)
+fast-classifier eye check                   # re-verify every file with SHA-256
+```
+
+The eye goes to the user data folder (`%LOCALAPPDATA%\fast-classifier\eye`
+on Windows, `~/Library/Application Support/fast-classifier/eye` on macOS,
+`~/.local/share/fast-classifier/eye` on Linux; override with
+`FAST_CLASSIFIER_HOME`, or pass `--eye <folder>` to any command). Until the
+first release, build it yourself: see [Development](#development).
+
+### Set up a task (once)
+
+```bash
+fast-classifier new my-task --classes fight,entrance,verdict,audience,other --images-per-example 3
+fast-classifier add my-task --csv examples.csv
+fast-classifier counts my-task        # examples per class and part, errors and warnings
+fast-classifier train my-task         # judge v001 + the full test report
+```
+
+`examples.csv` has one row per example; image paths are separated by `|` and
+relative to the CSV; `group` is optional:
+
+```
+id,class,images,group
+video-001,fight,frames/001a.jpg|frames/001b.jpg|frames/001c.jpg,evening-1
+video-002,verdict,frames/002a.jpg|frames/002b.jpg|frames/002c.jpg,evening-1
+```
+
+### Use it in an app (Python)
 
 ```python
 from fast_classifier import Task
 
-task = Task.open("my-task")
+task = Task.open("my-task", on_event=print)  # on_event is optional: it gets every decision
 
-probs = task.classify(images, id="item-123")   # {"fight": 0.81, "verdict": 0.12, ...}
-task.confirm("item-123", "verdict")             # a user corrected or confirmed it
+# an item arrives: probabilities, immediately (its fingerprints wait for a confirmation)
+probs = task.classify(["a.jpg", "b.jpg", "c.jpg"], id="video-123")
+# -> {"fight": 0.81, "entrance": 0.03, "verdict": 0.12, "audience": 0.02, "other": 0.02}
+# what to do with 0.81, and below which value to ask a person, is the app's decision
 
+# a person confirmed it, or changed it
+task.confirm("video-123", "verdict")  # explicit; a class different from the judge's = correction
+task.confirm("video-124", "fight", kind="implicit")  # left unchanged after working on it
+
+# at a quiet moment (e.g. the end of a working session)
 if task.ready():
-    outcome = task.improve()                    # promoted / discarded, with metrics
+    outcome = task.improve()  # {"outcome": "promoted" | "discarded", "reason": ..., ...}
 ```
+
+`classify` may be called from several threads while another one confirms or
+improves: the active judge switches atomically. Every expected failure raises
+a subclass of `FastClassifierError` (`ImageError`, `EyeError`,
+`DatasetError`, `TaskError`, `NotTrainedError`).
+
+### From the command line
 
 ```bash
-fast-classifier download-eye                   # once: 372 MB, verified with SHA-256
-fast-classifier new my-task --classes fight,entrance,verdict --images-per-example 3
-fast-classifier add my-task --from examples.csv          # example, image paths, class, group
-fast-classifier train my-task                            # judge v001 + report
-fast-classifier classify my-task path/to/images/
-fast-classifier versions my-task / activate my-task v002
+fast-classifier classify my-task a.jpg b.jpg c.jpg --id video-123   # add --json for machines
+fast-classifier confirm my-task video-123 verdict                   # or --implicit
+fast-classifier status my-task          # new examples, threshold, ready?
+fast-classifier improve my-task         # --force to retrain below the threshold
+fast-classifier versions my-task        # every judge, the active one starred
+fast-classifier activate my-task v002   # roll back / forward
+fast-classifier report my-task          # test report of the active judge on today's test set
 ```
+
+---
+
+## End-to-end on real data
+
+The 352 boxing videos of the notebook (evenings A, B, C), put through the
+tool exactly as a client would: CSV → `new` → `add` → `train` → `classify` /
+`confirm` → `improve`. Test sets come from the tool's own 70/15/15 split, so
+the numbers are not those of the notebook (which held out whole evenings).
+The "at 60 %" column applies the host app's rule only to read the report.
+
+| Run | Test examples | Accuracy | Mean per-class accuracy | At 60 %: decided / wrong / to a person |
+|---|---|---|---|---|
+| **1. All 352 videos** (the boxing judge) | 51 | 92.2 % | 88.7 % | 45 / **1** / 6 |
+| **2a. First judge**: evenings A + B (+ the 6 verdicts of C) | 42 | 76.2 % | 67.8 % | 36 / 6 / 6 |
+| **2b. After the other 65 videos of C were classified and confirmed** | 51 | 90.2 % | 86.8 % | 45 / **1** / 6 |
+
+In run 2 the 65 arriving videos were classified one by one (median 0.48 s
+each, fingerprint storage included); the true answer confirmed 47 and
+corrected 18. `ready()` said yes (65 new ≥ 58) and `improve()` **promoted**
+the new judge: mean per-class accuracy **68.9 % → 86.8 %** on a test set
+neither judge had seen. Adding 281–352 examples takes 2–4 minutes (that is
+the eye); training takes under a second.
+
+What the run taught us:
+
+- **The minimum per class works.** Evenings A + B alone have 18 verdicts:
+  the tool refused to train (minimum 20). That is why run 2 borrowed the 6
+  verdicts of evening C.
+- **Small validation sets make the knobs noisy.** With 44 validation
+  examples (3 verdicts) the first judge of run 2 chose T = 0.05 and L2 = 0.01:
+  far too sure of itself, hence 6 confident mistakes at 60 %. With 55
+  validation examples (runs 1 and 2b) the choices settle (T = 0.5 and 0.35,
+  L2 = 1e-4) and confident mistakes drop to 1.
+- **Small test sets guard little.** A class needs ≥ 5 test examples to be
+  protected by the promotion rule; with ~3 verdicts in test, rare classes are
+  not guarded until the dataset grows.
 
 ---
 
@@ -385,26 +478,53 @@ fast-classifier versions my-task / activate my-task v002
 - Measured on one domain (boxing evenings, vertical phone video). For another
   task, trust your own test report, not ours.
 - Images 128× taller than wide (or more) are rejected.
+- An example has at most N images (N fixed when the task is created); fewer is allowed.
+- With small datasets (a few dozen validation or test examples) the chosen
+  temperature and the promotion guard are noisy: see the end-to-end run.
+
+---
+
+## Development
+
+```bash
+uv sync                                   # dev tools; run-time deps only, no PyTorch
+uv run pytest                             # 57 tests, synthetic images only
+FAST_CLASSIFIER_TEST_EYE=<eye folder> uv run pytest   # + tests on the real eye
+uv run ruff check . && uv run ruff format --check . && uv run mypy fast_classifier
+
+uv sync --group factory                   # PyTorch & co, only to build the eye
+HF_HUB_OFFLINE=1 uv run python tools/build_eye.py models/eye
+```
+
+`tools/build_eye.py` refuses to write an eye unless every check passes:
+positions equal to PyTorch's on 1,211 grids (≤ 2e-6), preparation equal to
+transformers (≤ 2e-7), network equal to transformers (≤ 4e-6), ONNX Runtime
+equal to PyTorch at batch sizes 1, 2, 5 and 16 (≤ 4e-6). Two more tools check
+the package against the lab on local data (never in this repository):
+`check_eye_vs_lab.py` (fingerprints: identical on 352 videos, PyTorch never
+loaded) and `check_judge_vs_torch.py` (numpy judge vs PyTorch: 0 of 280
+answers different, final loss equal or lower). `lab_end_to_end.py` is the
+run above.
 
 ---
 
 ## Roadmap
 
-| Step | |
-|---|---|
-| A.1 | project skeleton (uv, ruff, mypy strict, pytest, gitleaks) |
-| A.2 | eye factory (dev only): SigLIP 2 → ONNX + position matrices + checks + manifest |
-| A.3 | eye at run time: download + SHA-256, images → fingerprints, no PyTorch |
-| A.4 | datasets: input formats, checks, fingerprint store, permanent split |
-| A.5 | judge training in numpy (must match the PyTorch reference on 352 videos) |
-| A.6 | test report, incl. the "if you chose threshold X" table |
-| A.7 | classify: images → probabilities |
-| A.8 | self-improvement loop, versions, rollback, thread safety |
-| A.9 | Python library + command line |
-| A.10 | tests (synthetic images only — no real frames in this repository) |
-| A.11 | documentation |
-| A.12 | end-to-end check on the 352 videos, as a user would |
-| A.13 | first release, with the eye attached |
+| Step | | |
+|---|---|---|
+| A.1 | project skeleton (uv, ruff, mypy strict, pytest, gitleaks) | ✅ |
+| A.2 | eye factory (dev only): SigLIP 2 → ONNX + position matrices + checks + manifest | ✅ |
+| A.3 | eye at run time: install / download + SHA-256, images → fingerprints, no PyTorch | ✅ |
+| A.4 | datasets: CSV input, checks, fingerprint store, permanent split | ✅ |
+| A.5 | judge training in numpy (same answers as the PyTorch reference) | ✅ |
+| A.6 | test report, incl. the "if you chose threshold X" table | ✅ |
+| A.7 | classify: images → probabilities | ✅ |
+| A.8 | self-improvement loop, versions, rollback, thread safety | ✅ |
+| A.9 | Python library + command line | ✅ |
+| A.10 | tests (synthetic images only — no real frames in this repository) | ✅ |
+| A.11 | documentation | ✅ |
+| A.12 | end-to-end check on the 352 videos, as a user would | ✅ |
+| A.13 | first release, with the eye attached | to do |
 
 ---
 
