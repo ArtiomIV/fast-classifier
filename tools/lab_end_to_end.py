@@ -46,7 +46,7 @@ def main() -> None:
     keys = list(sets)
     names = dict(zip(keys, args.names or keys, strict=False))
     classes = sorted({it["class"] for items in sets.values() for it in items})
-    n_images = len(next(iter(sets.values()))[0]["frames"])
+    n_images = max(len(it["frames"]) for items in sets.values() for it in items)
     args.task.parent.mkdir(parents=True, exist_ok=True)
 
     # 1. setup
