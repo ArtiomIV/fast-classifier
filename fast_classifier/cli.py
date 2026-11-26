@@ -22,7 +22,7 @@ def _out(args: argparse.Namespace, obj: Any, text: str | None = None) -> None:
 
 
 def _eye(args: argparse.Namespace) -> Eye:
-    return Eye.open(Path(args.eye) if args.eye else None)
+    return Eye.open(Path(args.eye) if args.eye else None, args.threads, cache=not args.no_cache)
 
 
 def _progress(done: int, total: int) -> None:
@@ -156,6 +156,12 @@ def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="fast-classifier", description=__doc__)
     ap.add_argument("--json", action="store_true", help="machine-readable output")
     ap.add_argument("--eye", help="eye folder (default: the installed one)")
+    ap.add_argument(
+        "--threads",
+        type=int,
+        help="CPU threads for the eye (default: all; fewer keeps the PC usable)",
+    )
+    ap.add_argument("--no-cache", action="store_true", help="do not use the fingerprint memory")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     s = sub.add_parser("eye", help="install, download or check the eye")

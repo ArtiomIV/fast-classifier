@@ -61,3 +61,11 @@ def real_eye_dir() -> Path:
     if not d:
         pytest.skip("set FAST_CLASSIFIER_TEST_EYE to run tests on the real eye")
     return Path(d)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_home(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tests never touch the real user data folder (eye, fingerprint memory)."""
+    monkeypatch.setenv("FAST_CLASSIFIER_HOME", str(tmp_path_factory.mktemp("home")))

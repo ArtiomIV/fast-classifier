@@ -14,6 +14,7 @@ images' softmax(logits / T).
 from __future__ import annotations
 
 import json
+import random
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -239,3 +240,87 @@ def fit(
     t_losses = {t: log_loss(example_probs(W, b, t, val_set), labels) for t in P.T_GRID}
     T = min(t_losses, key=lambda t: t_losses[t])
     return W, b, T, {"l2": l2, "T": T, "l2_tried": tried, "T_tried": t_losses}
+
+
+def make_folds(
+    ids: Sequence[str], labels: Sequence[int], groups: Sequence[str | None], k: int = P.CV_FOLDS
+) -> tuple[list[int], str]:
+    """Assign every example of the learning pool to a cross-validation fold.
+
+    With a group for every example and at least ``k`` groups: one group per
+    fold ("one group at a time": the judge is always tested on a group it
+    never saw). Otherwise ``k`` folds, stratified by class, deterministic
+    (sorted ids, fixed seed). An example (all its images) is always in one fold.
+    """
+    if all(g is not None for g in groups) and len({*groups}) >= k:
+        order = sorted({str(g) for g in groups})
+        return [order.index(str(g)) for g in groups], "one group at a time"
+    folds = [0] * len(ids)
+    by_class: dict[int, list[int]] = {}
+    for i, c in enumerate(labels):
+        by_class.setdefault(int(c), []).append(i)
+    rng = random.Random(P.SPLIT_SEED)  # noqa: S311 - a repeatable shuffle, not security
+    offset = 0
+    for c in sorted(by_class):
+        idx = sorted(by_class[c], key=lambda i: ids[i])
+        rng.shuffle(idx)
+        for j, i in enumerate(idx):
+            folds[i] = (offset + j) % k
+        offset += len(idx)  # keep rotating, so small classes spread over the folds
+    return folds, f"{k} folds, stratified by class"
+
+
+def fit_cv(
+    examples: Sequence[Example], scored: Sequence[bool], folds: Sequence[int], k: int
+) -> tuple[F64, F64, float, dict[str, Any]]:
+    """Choose L2 and T by cross-validation, then train the final judge on everything.
+
+    For every L2 of the grid, each fold is answered by a judge trained on the
+    other folds: every example gets an out-of-fold answer. L2 = best mean
+    per-class accuracy of those answers (T = 1), then lower loss; T = lowest
+    loss of the same answers. Only ``scored`` examples (labelled by a person)
+    count for the choice; all examples are learned from.
+    """
+    n_folds = max(folds) + 1
+    if n_folds < 2:
+        raise TaskError("cross-validation needs at least 2 folds")
+    labels = np.array([c for _, c in examples], dtype=np.int64)
+    mask = np.asarray(scored, dtype=bool)
+    if not mask.any():
+        raise TaskError("no example labelled by a person to choose the knobs on")
+    fold_arr = np.asarray(folds)
+    tried = []
+    best: tuple[float, float, float, list[F64]] | None = None
+    for l2 in P.L2_GRID:
+        logits: list[F64] = [np.zeros(0)] * len(examples)
+        for f in range(n_folds):
+            train_part = [ex for ex, ff in zip(examples, folds, strict=True) if ff != f]
+            W, b, _ = train(train_part, k, l2)
+            for i in np.flatnonzero(fold_arr == f).tolist():
+                logits[i] = examples[i][0].astype(np.float64) @ W.T + b
+        probs = np.stack([softmax(z).mean(axis=0) for z in logits])
+        bacc = balanced_accuracy(probs[mask], labels[mask], k)
+        ll = log_loss(probs[mask], labels[mask])
+        tried.append({"l2": l2, "cv_balanced_accuracy": bacc, "cv_loss": ll})
+        if best is None or (bacc, -ll) > (best[0], -best[1]):
+            best = (bacc, ll, l2, logits)
+    assert best is not None
+    _, _, l2, logits = best
+    t_losses = {}
+    for t in P.T_GRID:
+        probs = np.stack([softmax(z / t).mean(axis=0) for z in logits])
+        t_losses[t] = log_loss(probs[mask], labels[mask])
+    T = min(t_losses, key=lambda t: t_losses[t])
+    W, b, info = train(examples, k, l2)
+    selection = {
+        "method": "cross-validation",
+        "folds": n_folds,
+        "fold_sizes": [int((fold_arr == f).sum()) for f in range(n_folds)],
+        "scored": int(mask.sum()),
+        "l2": l2,
+        "T": T,
+        "l2_tried": tried,
+        "T_tried": t_losses,
+        "final_training": info,
+    }
+    return W, b, T, selection

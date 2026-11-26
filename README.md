@@ -215,18 +215,23 @@ Only the judge is trained. Steps:
    the error no longer goes down. For a single layer this problem has **one
    best solution** (it is convex): same data → same judge, every time. It
    takes ~40 passes over the data and well under a second.
-5. **Choose the two knobs on validation**: the L2 brake (this is what
-   prevents learning by heart — not the number of passes) and the
-   temperature T.
+5. **Choose the two knobs by cross-validation** on the *learning pool*
+   (training + validation, 85 %): the L2 brake (this is what prevents
+   learning by heart — not the number of passes) and the temperature T. The
+   pool is cut into 5 folds (stratified by class; with ≥ 5 groups, one group
+   per fold); each fold is answered by a judge that learned from the other
+   four, so every example gets an answer from a judge that never saw it, and
+   the knobs are chosen on all of those answers — not on a few dozen.
+   Implicit confirmations are learned from but never scored.
 6. **Report on test**, data the judge never saw and no choice was made on:
    per-class accuracy, the mean of per-class accuracy, the confusion matrix,
    how honest the percentages are, and a table *"if your app used a
    threshold of 50 / 60 / 70 / 80 %, this many would be decided and this
    many wrong"* — so the app can choose its own threshold.
 7. **Save** the judge as a new version (weights + a JSON with its metrics,
-   the data it was trained on and the eye it belongs to). The saved judge is
-   the one trained on the **training part only**; validation and test are
-   never learned from.
+   the data it was trained on and the eye it belongs to). The saved judge
+   learns from the **whole learning pool** (85 %) with the chosen knobs; the
+   **test part is never learned from**.
 
 ### 5. Self-improvement
 
@@ -242,7 +247,7 @@ confirm(id, class)  ──► becomes an example, assigned for ever to training/
 ready()  ── new examples ≥ max(50, 20 % of the dataset)?
         │
 improve()  (the app calls it at a quiet moment — e.g. end of a working session)
-   1. train a CANDIDATE on old + new training data, knobs on old + new validation
+   1. CANDIDATE: knobs by cross-validation on old + new learning pool, then learns from all of it
    2. compare OLD vs CANDIDATE on the test set — old + new — that NEITHER has seen
    3. promote only if the mean per-class accuracy is HIGHER
       and no class (≥ 5 test examples) drops more than 10 points; on a tie, keep the old
@@ -375,25 +380,36 @@ On our data: 30–120 iterations, under a second. Checked against PyTorch's
 L-BFGS on the same objective: 0 different answers out of 280, final loss
 equal or lower.
 
-### 6. Choosing the two knobs (on validation)
+### 6. Choosing the two knobs (cross-validation)
+
+The learning pool $D$ (train + val) is split into folds $F_1 \dots F_5$. For
+each $\lambda$, the judge $\theta_{-f}(\lambda)$ learns from $D \setminus F_f$ and
+answers the examples of $F_f$; collecting the five folds gives every example
+$e$ an **out-of-fold** answer $\hat P_e(\lambda, T)$ from a judge that never saw it.
 
 $$
 \lambda^\star = \arg\max_{\lambda \in \{10^{-4},\,10^{-3},\,10^{-2},\,0.03,\,0.1\}}
-\ \frac{1}{K'} \sum_{c} \operatorname{recall}_c(\lambda)
+\ \frac{1}{K'} \sum_{c} \operatorname{recall}_c\!\left(\hat P(\lambda, 1)\right)
 \quad\text{(then lower loss)}
 $$
 
 $$
 T^\star = \arg\min_{T \in \{2,\,1.5,\,1,\,0.7,\,0.5,\,0.35,\,0.25,\,0.18,\,0.12,\,0.08,\,0.05\}}
-\ -\frac{1}{|V|} \sum_{e \in V} \log P_{e, y_e}(T)
+\ -\frac{1}{|S|} \sum_{e \in S} \log \hat P_{e, y_e}(\lambda^\star, T)
 $$
+
+where $S$ is the scored part of the pool (examples labelled by a person:
+implicit confirmations are the old judge's answers and would reward
+over-confidence). Then the final judge learns from all of $D$ with
+$\lambda^\star$. Cost: 25 small trainings — seconds, because the fingerprints
+are already computed.
 
 The first picks the brake that is right most often *per class* (so "always
 the frequent class" cannot win); the second picks the temperature that makes
 the percentages honest (it punishes both being too cautious and being sure
-and wrong). The boxing judge's curve:
+and wrong). The boxing judge's curve (3 frames, 301 pool videos):
 
-![validation loss against T](docs/img/temperature.svg)
+![out-of-fold loss against T](docs/img/temperature.svg)
 
 ### 7. Reports and promotion
 
@@ -502,8 +518,10 @@ measurement.
 | Judge | 1 linear layer 768 → K + softmax, zero-initialised |
 | Loss | class-weighted cross-entropy, weight = N / (K × N_class) on the training part, + L2 on weights (not biases) |
 | Optimiser | full-batch L-BFGS, history 10, ≤ 300 iterations, stop at change < 1e-9 or gradient < 1e-7 |
-| L2 brake | best of {1e-4, 1e-3, 1e-2, 3e-2, 1e-1} on validation (mean per-class accuracy, then loss) |
-| Temperature T | best of {2, 1.5, 1, 0.7, 0.5, 0.35, 0.25, 0.18, 0.12, 0.08, 0.05} on validation (loss) |
+| L2 brake | best of {1e-4, 1e-3, 1e-2, 3e-2, 1e-1} by 5-fold cross-validation on train + val (mean per-class accuracy, then loss) |
+| Temperature T | best of {2, 1.5, 1, 0.7, 0.5, 0.35, 0.25, 0.18, 0.12, 0.08, 0.05} on the same out-of-fold answers (loss) |
+| Folds | 5, stratified by class, fixed seed; one group per fold when every example has a group and there are ≥ 5 groups |
+| Final judge | learns from train + val (85 %) with the chosen knobs; test (15 %) never learned from |
 | Several images | mean of probabilities after T |
 | Split | 70 / 15 / 15 by example, stratified by class, fixed seed, permanent |
 | Minimum per class | 20 examples (warning below 50) |
@@ -603,7 +621,22 @@ fast-classifier improve my-task         # --force to retrain below the threshold
 fast-classifier versions my-task        # every judge, the active one starred
 fast-classifier activate my-task v002   # roll back / forward
 fast-classifier report my-task          # test report of the active judge on today's test set
+fast-classifier --threads 7 add my-task --csv more.csv   # fewer CPU threads: the computer stays usable
 ```
+
+**Fingerprint memory.** Every fingerprint the eye computes is remembered,
+keyed by the SHA-256 of the image's content (not its path), in one small
+SQLite file per eye and per version of the image preparation, in the user
+data folder (~3 KB per image; never the image). An image seen before — in
+another task, a reloaded CSV, a second training — costs nothing.
+`tools/seed_cache_from_task.py` fills the memory from an existing task;
+`--no-cache` (or `Eye.open(cache=False)`) turns it off.
+
+**CPU threads.** By default the eye uses every physical core: fastest, but
+the computer is busy. `--threads N` (or `Eye.open(threads=N)`) limits it —
+about half the cores keeps it usable. Run one heavy job at a time: two
+processes that both want every core are slower together than one after the
+other.
 
 ---
 
@@ -613,7 +646,7 @@ Four layers, from the smallest to the whole:
 
 | Layer | What | Result |
 |---|---|---|
-| **Unit and integration tests** (60, `uv run pytest`) | preparation (grid sizes, patch order, refusals), eye files (SHA-256, damage, install, resumable download incl. a server returning 206/416), judge (class weights, **gradient vs finite differences**, L-BFGS on a quadratic, determinism, L2 effect, T effect, save/load without pickle), store (70/15/15 per class, implicit never in test, permanent parts, 8 threads writing), metrics and the promotion rule, the whole task flow (train, classify, confirm, correction, silence ≠ label, threshold counting, tie keeps the old judge, promotion and rollback, classify while improving), CLI end to end | all green; synthetic images only, real-eye tests opt-in |
+| **Unit and integration tests** (71, `uv run pytest`) | preparation (grid sizes, patch order, refusals), eye files (SHA-256, damage, install, resumable download incl. a server returning 206/416), judge (class weights, **gradient vs finite differences**, L-BFGS on a quadratic, determinism, L2 effect, T effect, save/load without pickle), store (70/15/15 per class, implicit never in test, permanent parts, 8 threads writing), cross-validation folds (stratified, deterministic, by group) and knob choice, fingerprint memory (content keys, computed once, per eye), metrics and the promotion rule, the whole task flow (train, classify, confirm, correction, silence ≠ label, threshold counting, tie keeps the old judge, promotion and rollback, classify while improving), CLI end to end | all green; synthetic images only, real-eye tests opt-in |
 | **Factory checks** (`tools/build_eye.py`, refuses to write a failing eye) | positions on 1,211 grids · preparation vs transformers on 11 image shapes · network vs transformers · ONNX Runtime vs PyTorch at batch 1/2/5/16 | ≤ 1.9e-6 · ≤ 1.2e-7 · ≤ 3.1e-6 · ≤ 3.1e-6 |
 | **Gates against the lab** (local data) | `check_eye_vs_lab.py`: package fingerprints vs the lab's · `check_judge_vs_torch.py`: numpy judge vs PyTorch judge | identical (0.0) on 352 videos, PyTorch never loaded · 0 of 280 answers different, loss equal or lower |
 | **End-to-end as a client** (`lab_end_to_end.py`) | CSV → new → add → train → classify / confirm → improve, on 352 real videos | below |
@@ -630,27 +663,40 @@ The "at 60 %" column applies the host app's rule only to read the report.
 
 | Run | Test examples | Accuracy | Mean per-class accuracy | At 60 %: decided / wrong / to a person |
 |---|---|---|---|---|
-| **1. All 352 videos** (the boxing judge) | 51 | 92.2 % | 88.7 % | 45 / **1** / 6 |
-| **2a. First judge**: evenings A + B (+ the 6 verdicts of C) | 42 | 76.2 % | 67.8 % | 36 / 6 / 6 |
-| **2b. After the other 65 videos of C were classified and confirmed** | 51 | 90.2 % | 86.8 % | 45 / **1** / 6 |
+| **1. All 352 videos** (the boxing judge, 3 frames) | 51 | 92.2 % | 91.4 % | 46 / **1** / 5 |
+| **1b. All 352 videos, 5 frames** | 51 | **94.1 %** | **92.0 %** | 45 / **0** / 6 |
+| **2a. First judge**: evenings A + B (+ the 6 verdicts of C) | 42 | 85.7 % | 76.8 % | 33 / 3 / 9 |
+| **2b. After the other 65 videos of C were classified and confirmed** | 51 | 92.2 % | 87.4 % | — |
 
-In run 2 the 65 arriving videos were classified one by one (median 0.48 s
-each, fingerprint storage included); the true answer confirmed 47 and
-corrected 18. `ready()` said yes (65 new ≥ 58) and `improve()` **promoted**
-the new judge: mean per-class accuracy **68.9 % → 86.8 %** on a test set
-neither judge had seen. Adding 281–352 examples takes 2–4 minutes (that is
-the eye); training takes under a second.
+Method version 2 (knobs by cross-validation). With version 1 (knobs on a
+single 15 % validation part) the same runs gave 88.7 % (1), 67.8 % with
+T = 0.05 and 6 confident mistakes (2a) and 86.8 % (2b): the single small
+validation part chose badly in 2 trainings out of 4.
+
+In run 2 the 65 arriving videos were classified one by one; the true answer
+confirmed 54 and corrected 11. `ready()` said yes (65 new ≥ 58) and
+`improve()` **promoted** the new judge: mean per-class accuracy
+**78.8 % → 87.4 %** on a test set neither judge had seen. Computing the
+fingerprints of 352 videos takes 2–8 minutes once (that is the eye, 3 or 5
+frames); with the fingerprint memory, run 1b only computed the 2 new frames
+per video: 155 s on 7 threads. A training (25 cross-validation fits + the
+final one) takes 10–20 s.
 
 What the run taught us:
 
 - **The minimum per class works.** Evenings A + B alone have 18 verdicts:
   the tool refused to train (minimum 20). That is why run 2 borrowed the 6
   verdicts of evening C.
-- **Small validation sets make the knobs noisy.** With 44 validation
-  examples (3 verdicts) the first judge of run 2 chose T = 0.05 and L2 = 0.01:
-  far too sure of itself, hence 6 confident mistakes at 60 %. With 55
-  validation examples (runs 1 and 2b) the choices settle (T = 0.5 and 0.35,
-  L2 = 1e-4) and confident mistakes drop to 1.
+- **Small validation sets make the knobs noisy — cross-validation fixes it.**
+  With one validation part of 44 examples the first judge of run 2 chose
+  T = 0.05 (6 confident mistakes at 60 %); choosing on out-of-fold answers of
+  all 245 pool examples gives T = 0.25 and 3.
+- **Folds drawn from the same evenings are a little optimistic.** When the
+  pool holds only one or two evenings, random folds test the judge on videos
+  from evenings it already knows, so T comes out a bit too sure for a new
+  evening (whole-evening test below: 5 confident mistakes out of 65 decided).
+  With ≥ 5 evenings the tool switches to "one evening per fold", which
+  measures exactly the new-evening case.
 - **Small test sets guard little.** A class needs ≥ 5 test examples to be
   protected by the promotion rule; with ~3 verdicts in test, rare classes are
   not guarded until the dataset grows.
@@ -660,18 +706,19 @@ What the run taught us:
 The same 352 videos with 2 more frames each (at 30 % and 70 % of the
 length), same split. At 60 %: decided / wrong / to a person.
 
-| Comparison | 3 frames | 5 frames |
+| Comparison (knobs by cross-validation) | 3 frames | 5 frames |
 |---|---|---|
-| tool's split, knobs chosen by the tool | 47/51 · 45 / 1 / 6 | 45/51 · 41 / 1 / 10 (validation picked λ = 0.01, T = 0.08) |
-| tool's split, same knobs (λ = 1e-4, T = 0.5) | 47/51 · 45 / 1 / 6 | **48/51** · 45 / **0** / 6 |
-| whole evenings, A → B (209) | 197 · 148 / 1 / 61 | **198** · **151** / 2 / 58 |
-| whole evenings, A + B → C (71) | 62 · 49 / 1 / 22 | **63** · **53** / 2 / 18 |
+| tool's split, test 51 | 47/51 · 46 / 1 / 5 · at 70 %: 36 / 0 / 15 | **48/51** · 45 / **0** / 6 · at 70 %: **44 / 0 / 7** |
+| whole evenings, A → B (209) | 193 · 181 / 5 / 28 | **194** · **184** / 5 / 25 |
+| whole evenings, A + B → C (71) | 62 · 58 / 2 / 13 | **63** · **65** / 5 / 6 |
 | eye time per video | 0.29 s | 0.62 s |
 
-With the same knobs, 5 frames are slightly better (one more right answer,
-3–4 more decided without a person) at twice the time. The bigger lesson is
-the first row: **with a small validation set the knob choice is noisy** —
-it is the next thing to improve.
+5 frames are right a little more often (one more answer per test) and more
+decided without a person, at twice the eye time. On a brand-new evening the
+extra confidence also brings a few more confident mistakes (A + B → C: 5 vs
+2), the optimism of same-evening folds described above. With the version-1
+method the 5-frame judge had looked worse (45/51): that was the knob choice,
+not the frames.
 
 ---
 
@@ -695,7 +742,7 @@ it is the next thing to improve.
 
 ```bash
 uv sync                                   # dev tools; run-time deps only, no PyTorch
-uv run pytest                             # 60 tests, synthetic images only
+uv run pytest                             # 71 tests, synthetic images only
 FAST_CLASSIFIER_TEST_EYE=<eye folder> uv run pytest   # + tests on the real eye
 uv run ruff check . && uv run ruff format --check . && uv run mypy fast_classifier
 

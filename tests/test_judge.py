@@ -118,3 +118,44 @@ def test_judge_load_refuses_pickles(tmp_path: Path) -> None:
     )
     with pytest.raises(Exception, match="cannot read judge"):
         J.Judge.load(tmp_path, "v009")
+
+
+def test_folds_are_stratified_and_deterministic() -> None:
+    labels = [0] * 40 + [1] * 12 + [2] * 6
+    ids = [f"e{i:03d}" for i in range(len(labels))]
+    folds, how = J.make_folds(ids, labels, [None] * len(ids))
+    assert "5 folds" in how and set(folds) == set(range(5))
+    for c, n in ((0, 40), (1, 12), (2, 6)):
+        per_fold = [
+            sum(1 for f, y in zip(folds, labels, strict=True) if y == c and f == k)
+            for k in range(5)
+        ]
+        assert max(per_fold) - min(per_fold) <= 1 and sum(per_fold) == n
+    again, _ = J.make_folds(list(reversed(ids)), list(reversed(labels)), [None] * len(ids))
+    assert dict(zip(ids, folds, strict=True)) == dict(zip(reversed(ids), again, strict=True))
+
+
+def test_folds_by_group_when_there_are_enough_groups() -> None:
+    groups = [f"evening-{i % 6}" for i in range(60)]
+    folds, how = J.make_folds([str(i) for i in range(60)], [i % 3 for i in range(60)], groups)
+    assert how == "one group at a time" and len(set(folds)) == 6
+    assert all(
+        len({g for g, f in zip(groups, folds, strict=True) if f == k}) == 1 for k in set(folds)
+    )
+    few = [f"evening-{i % 3}" for i in range(60)]  # 3 groups < 5: random folds
+    assert (
+        "5 folds" in J.make_folds([str(i) for i in range(60)], [i % 3 for i in range(60)], few)[1]
+    )
+
+
+def test_fit_cv_chooses_on_out_of_fold_answers() -> None:
+    ex = blobs([40, 15, 12], seed=3)
+    folds, _ = J.make_folds([str(i) for i in range(len(ex))], [c for _, c in ex], [None] * len(ex))
+    scored = [i % 4 != 0 for i in range(len(ex))]  # a quarter "implicit": learned from, not scored
+    W, b, T, sel = J.fit_cv(ex, scored, folds, 3)
+    assert sel["l2"] in L2_GRID and T in T_GRID and sel["folds"] == 5
+    assert sel["scored"] == sum(scored) and sum(sel["fold_sizes"]) == len(ex)
+    W_all, b_all, _ = J.train(ex, 3, sel["l2"])  # the final judge learns from the whole pool
+    assert np.abs(W - W_all).max() < 1e-9 and np.abs(b - b_all).max() < 1e-9
+    labels = np.array([c for _, c in ex])
+    assert J.balanced_accuracy(J.example_probs(W, b, T, ex), labels, 3) > 0.95

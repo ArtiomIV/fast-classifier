@@ -30,7 +30,7 @@ from . import params as P
 from ._files import read_json, safe_name, sha256_file, write_json
 from .errors import DatasetError, EyeError, NotTrainedError, TaskError
 from .images import ImageInput
-from .judge import Judge, example_probs, fit
+from .judge import Judge, example_probs, fit_cv, make_folds
 from .metrics import evaluate, promotion
 from .store import Row, Store, now
 
@@ -327,11 +327,17 @@ class Task:
         errors, warnings = self.check_dataset()
         if errors:
             raise DatasetError("; ".join(errors))
-        _, train_d = self._data(("train",), snapshot)
-        _, val_d = self._data(("val",), snapshot)
+        # learning pool = train + val; the knobs are chosen by cross-validation on it,
+        # then the judge learns from all of it. The test part is never learned from.
+        pool_rows, pool_d = self._data(("train", "val"), snapshot)
         test_rows, test_d = self._data(("test",), snapshot)
-        W, b, T, selection = fit(train_d, val_d, len(self.classes))
-        counts = {p: len(d) for p, d in (("train", train_d), ("val", val_d), ("test", test_d))}
+        folds, how = make_folds(
+            [r.id for r in pool_rows], [c for _, c in pool_d], [r.group for r in pool_rows]
+        )
+        scored = [r.kind != "implicit" for r in pool_rows]  # implicit = the old judge's answers
+        W, b, T, selection = fit_cv(pool_d, scored, folds, len(self.classes))
+        selection["fold_mode"] = how
+        counts = {"learned_from": len(pool_d), "test": len(test_d)}
         meta = {
             "version": version,
             "created_at": now(),

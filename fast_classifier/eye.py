@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import sqlite3
 import sys
 import urllib.error
 import urllib.request
@@ -27,6 +28,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ._files import read_json, sha256_file, write_json
+from .cache import FingerprintCache, default_cache_path, image_key
 from .errors import EyeError
 from .images import ImageInput, load_image, prepare
 from .params import EMBED_DIM
@@ -172,13 +174,21 @@ def _fetch(url: str, path: Path, resume: bool) -> None:
 class Eye:
     """A verified eye, ready to turn images into fingerprints. Thread-safe for ``embed``."""
 
-    def __init__(self, folder: Path, threads: int | None = None) -> None:
+    def __init__(self, folder: Path, threads: int | None = None, cache: bool = True) -> None:
+        """``threads``: CPU threads for the network (default: all cores; fewer keeps the
+        computer usable). ``cache``: remember fingerprints (default on, see cache.py)."""
         import onnxruntime as ort  # local import keeps `import fast_classifier` light
 
         self.folder = folder
         self.manifest = verify(folder)
         self.id: str = self.manifest["files"]["eye.onnx"]["sha256"]
         self.positions = Positions.load(folder / "positions.npz")
+        self.cache: FingerprintCache | None = None
+        if cache:
+            try:
+                self.cache = FingerprintCache(default_cache_path(default_home(), self.id))
+            except (OSError, sqlite3.Error):
+                self.cache = None  # no writable data folder: work without memory
         opts = ort.SessionOptions()
         if threads:
             opts.intra_op_num_threads = threads
@@ -190,13 +200,37 @@ class Eye:
             raise EyeError(f"cannot load {folder / 'eye.onnx'}: {e}") from e
 
     @classmethod
-    def open(cls, folder: Path | None = None, threads: int | None = None) -> Eye:
-        return cls(folder or default_eye_dir(), threads)
+    def open(
+        cls, folder: Path | None = None, threads: int | None = None, cache: bool = True
+    ) -> Eye:
+        return cls(folder or default_eye_dir(), threads, cache)
 
     def embed(self, images: Sequence[ImageInput]) -> NDArray[np.float32]:
-        """Images -> (n, 768) fingerprints, each of length 1."""
+        """Images -> (n, 768) fingerprints, each of length 1. Images already seen by
+        this eye come from the fingerprint memory; only the new ones are computed."""
         if len(images) == 0:
             return np.zeros((0, EMBED_DIM), dtype=np.float32)
+        if self.cache is None:
+            return self._compute(images)
+        keys = [image_key(x) for x in images]
+        known = self.cache.get_many([k for k in keys if k is not None])
+        todo = [i for i, k in enumerate(keys) if k is None or k not in known]
+        out = np.empty((len(images), EMBED_DIM), dtype=np.float32)
+        if todo:
+            fresh = self._compute([images[i] for i in todo])
+            new: dict[str, NDArray[np.float32]] = {}
+            for i, e in zip(todo, fresh, strict=True):
+                out[i] = e
+                if keys[i] is not None:
+                    new[str(keys[i])] = e
+            self.cache.put_many(new)
+        for i, k in enumerate(keys):
+            if k is not None and k in known:
+                out[i] = known[k]
+        return out
+
+    def _compute(self, images: Sequence[ImageInput]) -> NDArray[np.float32]:
+        """Run the network on the images, BATCH at a time."""
         out = []
         for i in range(0, len(images), BATCH):
             batch = [prepare(load_image(x)) for x in images[i : i + BATCH]]

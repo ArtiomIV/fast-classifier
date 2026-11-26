@@ -20,6 +20,9 @@ from .params import MAX_IMAGE_PIXELS, MAX_PATCHES, PATCH
 
 type ImageInput = str | Path | Image.Image | NDArray[np.uint8]
 
+# Bump when prepare() changes in any way: the fingerprint memory is keyed on it.
+PREP_VERSION = 1
+
 
 def load_image(src: ImageInput) -> Image.Image:
     """Any supported input -> an RGB Pillow image, checked."""

@@ -220,3 +220,15 @@ def test_a_failed_confirm_keeps_the_pending_prediction(task: Task) -> None:
     assert task.store.get_pending("one-frame") is not None  # not lost
     assert task.confirm("one-frame", "red")["result"] == "added"
     assert task.store.get_pending("one-frame") is None
+
+
+def test_the_judge_learns_from_train_and_val_never_test(task: Task) -> None:
+    task.train()
+    meta = json.loads((task.folder / "judges" / "v001.json").read_text(encoding="utf-8"))
+    counts = task.counts()
+    pool = sum(c["train"] + c["val"] for c in counts.values())
+    assert meta["data"]["examples"] == {
+        "learned_from": pool,
+        "test": sum(c["test"] for c in counts.values()),
+    }
+    assert meta["selection"]["method"] == "cross-validation" and meta["selection"]["folds"] == 5

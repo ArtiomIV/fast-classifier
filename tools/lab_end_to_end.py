@@ -41,6 +41,7 @@ def main() -> None:
         help="examples of these classes in the later sets join the initial dataset",
     )
     ap.add_argument("--names", nargs="*", default=[], help="display names for the sets, same order")
+    ap.add_argument("--threads", type=int, help="CPU threads for the eye (default: all)")
     args = ap.parse_args()
     sets = json.loads(args.sets.read_text(encoding="utf-8"))
     keys = list(sets)
@@ -51,7 +52,7 @@ def main() -> None:
 
     # 1. setup
     t0 = time.perf_counter()
-    eye = Eye.open(args.eye)
+    eye = Eye.open(args.eye, threads=args.threads)
     csv_path = args.task.with_suffix(".initial.csv")
     with csv_path.open("w", encoding="utf-8", newline="") as f:
         w = csv.writer(f)

@@ -9,7 +9,9 @@ from __future__ import annotations
 
 from typing import Final
 
-PARAMS_VERSION: Final = 1
+# 1 (2026-11-25): L2 and T chosen on the validation part, judge learns from train only
+# 2 (2026-11-26): L2 and T by cross-validation on train + val, judge learns from train + val
+PARAMS_VERSION: Final = 2
 
 # --- the eye (SigLIP 2 B/16 NaFlex, image half) ---
 PATCH: Final = 16  # pixels per patch side
@@ -27,7 +29,9 @@ LBFGS_TOL_CHANGE: Final = 1e-9
 LBFGS_TOL_GRAD: Final = 1e-7
 
 # --- data ---
+# train + val (85 %) are the learning pool; test (15 %) is never learned from
 SPLIT: Final = {"train": 0.70, "val": 0.15, "test": 0.15}
+CV_FOLDS: Final = 5  # knob choice: 5 folds of the pool (or one group at a time, with >= 5 groups)
 SPLIT_SEED: Final = 20261125
 MIN_PER_CLASS: Final = 20
 WARN_PER_CLASS: Final = 50
