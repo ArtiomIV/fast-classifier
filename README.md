@@ -32,20 +32,23 @@ a careful *self-improvement loop* retrains the judge on new confirmed examples
 
 1. [Why this exists](#why-this-exists)
 2. [How it works](#how-it-works)
+   - [Before and after](#before-and-after-what-we-changed-in-siglip-2)
    - [The eye](#1-the-eye-siglip-2-naflex-frozen)
    - [The fingerprint](#2-the-fingerprint)
    - [The judge](#3-the-judge-one-layer-yours)
    - [Training](#4-training)
    - [Self-improvement](#5-self-improvement)
-3. [The lab notebook: what we tried and measured](#the-lab-notebook)
-4. [Fixed parameters](#fixed-parameters)
-5. [What a task looks like on disk](#what-a-task-looks-like-on-disk)
-6. [Using it](#using-it)
-7. [End-to-end on real data](#end-to-end-on-real-data)
-8. [Limits](#limits-read-before-using)
-9. [Development](#development)
-10. [Roadmap](#roadmap)
-11. [Credits and licences](#credits-and-licences)
+3. [The maths](#the-maths) — softmax and T, class balancing, the loss and its gradient, L-BFGS, knob choice, promotion
+4. [The lab notebook: what we tried and measured](#the-lab-notebook)
+5. [Fixed parameters](#fixed-parameters)
+6. [What a task looks like on disk](#what-a-task-looks-like-on-disk)
+7. [Using it](#using-it)
+8. [How we tested it](#how-we-tested-it)
+9. [End-to-end on real data](#end-to-end-on-real-data) (incl. 3 frames or 5)
+10. [Limits](#limits-read-before-using)
+11. [Development](#development)
+12. [Roadmap](#roadmap)
+13. [Credits and licences](#credits-and-licences)
 
 ---
 
@@ -67,6 +70,27 @@ that a user trained.
 ---
 
 ## How it works
+
+### Before and after: what we changed in SigLIP 2
+
+![SigLIP 2 NaFlex as published](docs/img/before.svg)
+
+![fast-classifier](docs/img/after.svg)
+
+| | Before (as published) | After (fast-classifier) | Why |
+|---|---|---|---|
+| Text half | 282 M weights, 1.13 GB (a 256,000-piece vocabulary alone is 0.79 GB) | **removed** | with a trained judge the text half is never used; fingerprints stay identical (difference 0) |
+| Position resize | inside the network, depends on each image's grid | **outside**: `P̃ = A_rows · P · A_colsᵀ` in numpy, matrices built once with PyTorch's own kernel | ONNX exporters handle value-dependent resizes badly; the resize is linear, so it is exact outside (≤ 2e-6 on 1,211 grids) |
+| Runtime | PyTorch + transformers (~580 MB of libraries) | **ONNX Runtime** (49 MB) + numpy + Pillow | same answers on 352 videos, half the time, a sixth of the libraries, macOS/Linux too |
+| Image preparation | transformers' processor | **numpy + Pillow**, ~40 lines | equal to 1e-7; drops transformers (and the PyTorch it imports) |
+| Precision | 32-bit | **32-bit** (16-bit and 8-bit were measured and rejected, see the notebook) | the CPU has no 16-bit units; plain 8-bit breaks on outlier activations |
+| On top | similarity with hand-written sentences | **a judge trained on your examples** | 20/71 → 62/71 on our task |
+| Learning | none | **gated self-improvement** | the judge improves with confirmed examples, never gets worse |
+
+Nothing inside the 12 layers was changed: the eye's weights are exactly
+Google's. (We also tried letting a language model edit them by hand — step
+2 of the notebook — and it bought nothing a judge doesn't.)
+
 
 ### 1. The eye: SigLIP 2 NaFlex, frozen
 
@@ -241,6 +265,158 @@ Rules that keep the loop from making itself worse:
 - **Every version is kept**; going back is one command.
 - **The judge remembers its eye** (SHA-256): a judge is refused if the eye on
   disk is a different one.
+
+---
+
+## The maths
+
+Notation: an example $e$ has images $1 \dots n_e$ ($1 \le n_e \le N$); image
+$i$ has fingerprint $x_i \in \mathbb{R}^{768}$, $\lVert x_i \rVert = 1$;
+there are $K$ classes; the judge is $W \in \mathbb{R}^{K \times 768}$,
+$b \in \mathbb{R}^{K}$ and the temperature $T > 0$.
+
+### 1. From an image to a fingerprint
+
+NaFlex picks the target size $(H', W')$, both multiples of 16, that keeps
+the aspect ratio and fits the patch budget — the largest scale $s$ with
+
+$$
+\left\lceil \tfrac{sH}{16} \right\rceil \cdot \left\lceil \tfrac{sW}{16} \right\rceil \le 256
+$$
+
+(found by bisection, as in transformers). The image becomes
+$r \times c$ patches of $16 \times 16 \times 3 = 768$ values in $[-1, 1]$.
+The learned $16 \times 16$ position map $P$ (768 numbers per cell) is resized
+to $r \times c$ with antialiased bilinear interpolation, which is linear and
+separable:
+
+$$
+\tilde P = A_r \, P \, A_c^{\top}, \qquad A_n \in \mathbb{R}^{n \times 16}
+$$
+
+The matrices $A_1 \dots A_{256}$ are computed once by pushing the basis
+vectors $e_1 \dots e_{16}$ through PyTorch's own `F.interpolate`, so the
+result matches PyTorch to $10^{-6}$. The eye turns patches + $\tilde P$ into
+a 768-number output, normalised to length 1: the fingerprint $x$.
+
+### 2. From fingerprints to probabilities (the judge)
+
+$$
+z_i = W x_i + b \qquad
+p_{i,c} = \frac{e^{z_{i,c}/T}}{\sum_{j=1}^{K} e^{z_{i,j}/T}} \qquad
+P_{e,c} = \frac{1}{n_e} \sum_{i \in e} p_{i,c}
+$$
+
+$z_{i,c}$ is class $c$'s *vote* for image $i$; the softmax turns votes into
+percentages (only the gaps between votes matter: one point of gap ≈ 2.7×
+more likely); $T$ divides every vote — it changes how sure the judge says it
+is, not which class wins for one image; an example's answer $P_e$ is the
+mean over its images. That is the tool's whole output.
+
+### 3. Class balancing
+
+With $N_c$ training images of class $c$ and $N = \sum_c N_c$:
+
+$$
+w_c = \frac{N}{K \, N_c} \qquad \Longrightarrow \qquad w_c \, N_c = \frac{N}{K} \ \text{ for every class}
+$$
+
+Every class weighs the same in total. In our boxing data a verdict image
+weighs ~9 times a fight image.
+
+### 4. The loss
+
+Training uses each image as a sample carrying its example's label $y_i$,
+at $T = 1$:
+
+$$
+\mathcal{L}(W, b) \;=\;
+\underbrace{\frac{\sum_i w_{y_i} \left(-\log p_{i, y_i}\right)}{\sum_i w_{y_i}}}_{\text{class-weighted cross-entropy}}
+\;+\;
+\underbrace{\lambda \, \lVert W \rVert_F^2}_{\text{L2 brake (not on } b\text{)}}
+$$
+
+The first term is small when the judge gives the right class a high
+probability; the second keeps the weights small so the judge does not learn
+the training images by heart. $\mathcal{L}$ is **convex**: one minimum, so
+the same data always give the same judge.
+
+Its gradient (what tells each weight which way to move), with
+$\bar w_i = w_{y_i} / \sum_j w_{y_j}$ and $\mathbf{1}_{y_i}$ the one-hot vector
+of the true class:
+
+$$
+\frac{\partial \mathcal{L}}{\partial W} = \sum_i \bar w_i \left(p_i - \mathbf{1}_{y_i}\right) x_i^{\top} + 2 \lambda W
+\qquad
+\frac{\partial \mathcal{L}}{\partial b} = \sum_i \bar w_i \left(p_i - \mathbf{1}_{y_i}\right)
+$$
+
+(checked against finite differences to $10^{-6}$ in the tests.)
+
+### 5. How the weights are corrected: L-BFGS
+
+There is **no learning rate**. All parameters $\theta = (W, b)$ start at
+zero; at each iteration $k$, with gradient $g_k = \nabla \mathcal{L}(\theta_k)$:
+
+1. **Direction** $d_k = -H_k g_k$, where $H_k$ approximates the inverse
+   curvature of $\mathcal{L}$ from the last $m = 10$ steps
+   $s_j = \theta_{j+1} - \theta_j$ and gradient changes $y_j = g_{j+1} - g_j$
+   (the *two-loop recursion*, starting from $H^0 = \frac{s^{\top} y}{y^{\top} y} I$).
+   A pair is kept only if $s_j^{\top} y_j > 0$; if $d_k$ does not go downhill,
+   the memory is cleared and $d_k = -g_k$.
+2. **Step size by line search (Armijo)**: try $t = 1$ (on the very first
+   step $t = \min(1, 1/\lVert g_0 \rVert_1)$) and halve it until
+   $$\mathcal{L}(\theta_k + t\,d_k) \le \mathcal{L}(\theta_k) + 10^{-4}\, t\, g_k^{\top} d_k$$
+3. **Update** $\theta_{k+1} = \theta_k + t\, d_k$.
+4. **Stop** when $\max |g| \le 10^{-7}$, or the loss or the step changes by
+   less than $10^{-9}$, or after 300 iterations.
+
+On our data: 30–120 iterations, under a second. Checked against PyTorch's
+L-BFGS on the same objective: 0 different answers out of 280, final loss
+equal or lower.
+
+### 6. Choosing the two knobs (on validation)
+
+$$
+\lambda^\star = \arg\max_{\lambda \in \{10^{-4},\,10^{-3},\,10^{-2},\,0.03,\,0.1\}}
+\ \frac{1}{K'} \sum_{c} \operatorname{recall}_c(\lambda)
+\quad\text{(then lower loss)}
+$$
+
+$$
+T^\star = \arg\min_{T \in \{2,\,1.5,\,1,\,0.7,\,0.5,\,0.35,\,0.25,\,0.18,\,0.12,\,0.08,\,0.05\}}
+\ -\frac{1}{|V|} \sum_{e \in V} \log P_{e, y_e}(T)
+$$
+
+The first picks the brake that is right most often *per class* (so "always
+the frequent class" cannot win); the second picks the temperature that makes
+the percentages honest (it punishes both being too cautious and being sure
+and wrong). The boxing judge's curve:
+
+![validation loss against T](docs/img/temperature.svg)
+
+### 7. Reports and promotion
+
+Calibration error (how far "x % sure" is from "right x % of the time"),
+over 10 confidence bins $B$:
+
+$$
+\mathrm{ECE} = \sum_{B} \frac{|B|}{n} \,\left|\, \overline{\mathrm{conf}}(B) - \overline{\mathrm{acc}}(B) \,\right|
+$$
+
+A candidate judge replaces the active one only if, on a test set neither
+has seen,
+
+$$
+\overline{\mathrm{recall}}_{\text{new}} > \overline{\mathrm{recall}}_{\text{old}}
+\quad\text{and}\quad
+\mathrm{recall}_{c,\text{new}} \ge \mathrm{recall}_{c,\text{old}} - 0.10
+\ \ \text{for every class with} \ge 5 \text{ test examples}
+$$
+
+and the new-example trigger is
+$n_{\text{new}} \ge \max(50,\ 0.2 \cdot n_{\text{dataset}})$, counted from
+the last attempt.
 
 ---
 
@@ -431,6 +607,19 @@ fast-classifier report my-task          # test report of the active judge on tod
 
 ---
 
+## How we tested it
+
+Four layers, from the smallest to the whole:
+
+| Layer | What | Result |
+|---|---|---|
+| **Unit and integration tests** (60, `uv run pytest`) | preparation (grid sizes, patch order, refusals), eye files (SHA-256, damage, install, resumable download incl. a server returning 206/416), judge (class weights, **gradient vs finite differences**, L-BFGS on a quadratic, determinism, L2 effect, T effect, save/load without pickle), store (70/15/15 per class, implicit never in test, permanent parts, 8 threads writing), metrics and the promotion rule, the whole task flow (train, classify, confirm, correction, silence ≠ label, threshold counting, tie keeps the old judge, promotion and rollback, classify while improving), CLI end to end | all green; synthetic images only, real-eye tests opt-in |
+| **Factory checks** (`tools/build_eye.py`, refuses to write a failing eye) | positions on 1,211 grids · preparation vs transformers on 11 image shapes · network vs transformers · ONNX Runtime vs PyTorch at batch 1/2/5/16 | ≤ 1.9e-6 · ≤ 1.2e-7 · ≤ 3.1e-6 · ≤ 3.1e-6 |
+| **Gates against the lab** (local data) | `check_eye_vs_lab.py`: package fingerprints vs the lab's · `check_judge_vs_torch.py`: numpy judge vs PyTorch judge | identical (0.0) on 352 videos, PyTorch never loaded · 0 of 280 answers different, loss equal or lower |
+| **End-to-end as a client** (`lab_end_to_end.py`) | CSV → new → add → train → classify / confirm → improve, on 352 real videos | below |
+
+---
+
 ## End-to-end on real data
 
 The 352 boxing videos of the notebook (evenings A, B, C), put through the
@@ -466,6 +655,24 @@ What the run taught us:
   protected by the promotion rule; with ~3 verdicts in test, rare classes are
   not guarded until the dataset grows.
 
+### 3 frames or 5?
+
+The same 352 videos with 2 more frames each (at 30 % and 70 % of the
+length), same split. At 60 %: decided / wrong / to a person.
+
+| Comparison | 3 frames | 5 frames |
+|---|---|---|
+| tool's split, knobs chosen by the tool | 47/51 · 45 / 1 / 6 | 45/51 · 41 / 1 / 10 (validation picked λ = 0.01, T = 0.08) |
+| tool's split, same knobs (λ = 1e-4, T = 0.5) | 47/51 · 45 / 1 / 6 | **48/51** · 45 / **0** / 6 |
+| whole evenings, A → B (209) | 197 · 148 / 1 / 61 | **198** · **151** / 2 / 58 |
+| whole evenings, A + B → C (71) | 62 · 49 / 1 / 22 | **63** · **53** / 2 / 18 |
+| eye time per video | 0.29 s | 0.62 s |
+
+With the same knobs, 5 frames are slightly better (one more right answer,
+3–4 more decided without a person) at twice the time. The bigger lesson is
+the first row: **with a small validation set the knob choice is noisy** —
+it is the next thing to improve.
+
 ---
 
 ## Limits (read before using)
@@ -488,7 +695,7 @@ What the run taught us:
 
 ```bash
 uv sync                                   # dev tools; run-time deps only, no PyTorch
-uv run pytest                             # 57 tests, synthetic images only
+uv run pytest                             # 60 tests, synthetic images only
 FAST_CLASSIFIER_TEST_EYE=<eye folder> uv run pytest   # + tests on the real eye
 uv run ruff check . && uv run ruff format --check . && uv run mypy fast_classifier
 
