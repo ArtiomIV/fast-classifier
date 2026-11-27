@@ -61,6 +61,7 @@ def test_full_flow(tmp_path: Path, dataset: Path, capsys: pytest.CaptureFixture[
     assert json.loads(out)["red"]["total"] == 25
     code, out, _ = run(capsys, "train", task)
     assert code == 0 and "judge v001 trained" in out and "if your app used a threshold" in out
+    assert "Out-of-fold report" in out and "Out-of-fold mistakes" in out
     img = tmp_path / "imgs" / "green-3-0.png"
     code, out, _ = run(capsys, "--json", "classify", task, str(img), "--id", "x1")
     probs = json.loads(out)
@@ -76,7 +77,7 @@ def test_full_flow(tmp_path: Path, dataset: Path, capsys: pytest.CaptureFixture[
     assert "v001" in out and "v002" in out
     assert run(capsys, "activate", task, "v001")[0] == 0
     code, out, _ = run(capsys, "report", task)
-    assert code == 0 and "Judge v001" in out
+    assert code == 0 and "Judge v001" in out and "Out-of-fold report" in out
 
 
 def test_errors_exit_2(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

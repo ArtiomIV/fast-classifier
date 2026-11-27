@@ -31,7 +31,7 @@ from ._files import read_json, safe_name, sha256_file, write_json
 from .errors import DatasetError, EyeError, NotTrainedError, TaskError
 from .images import ImageInput
 from .judge import Judge, example_probs, fit_cv, make_folds
-from .metrics import evaluate, promotion
+from .metrics import evaluate, mistakes, promotion
 from .store import Row, Store, now
 
 TASK_FILE, DB, JUDGES, ACTIVE, LOG = (
@@ -335,14 +335,26 @@ class Task:
             [r.id for r in pool_rows], [c for _, c in pool_d], [r.group for r in pool_rows]
         )
         scored = [r.kind != "implicit" for r in pool_rows]  # implicit = the old judge's answers
-        W, b, T, selection = fit_cv(pool_d, scored, folds, len(self.classes))
+        W, b, T, selection, oof = fit_cv(pool_d, scored, folds, len(self.classes))
         selection["fold_mode"] = how
+        # the out-of-fold answers: each from a judge that never saw the example (nor
+        # its group, with groups). Only examples labelled by a person are scored.
+        keep = [i for i, ok in enumerate(scored) if ok]
+        labels = [pool_d[i][1] for i in keep]
+        ids = [pool_rows[i].id for i in keep]
+        groups = [pool_rows[i].group for i in keep]
+        out_of_fold = {
+            "fold_mode": how,
+            **evaluate(oof[keep], labels, self.classes, groups),
+            "mistakes": mistakes(oof[keep], labels, self.classes, ids, groups),
+        }
         counts = {"learned_from": len(pool_d), "test": len(test_d)}
         meta = {
             "version": version,
             "created_at": now(),
             "l2": selection["l2"],
             "selection": selection,
+            "out_of_fold": out_of_fold,
             "data": {"seq": snapshot, "examples": counts},
             "params": P.as_dict(),
             "warnings": warnings,
@@ -368,10 +380,11 @@ class Task:
                 "T": cand.T,
                 "l2": cand.meta["l2"],
                 "test_balanced_accuracy": m.get("balanced_accuracy"),
+                "out_of_fold_balanced_accuracy": cand.meta["out_of_fold"].get("balanced_accuracy"),
                 "warnings": cand.meta["warnings"],
             }
             self._log(summary)
-            return {**summary, "test_metrics": m}
+            return {**summary, "test_metrics": m, "out_of_fold": cand.meta["out_of_fold"]}
 
     # ------------------------------------------------------------ use
     def classify(self, images: Sequence[ImageInput], id: str | None = None) -> dict[str, float]:
@@ -500,10 +513,16 @@ class Task:
         self._log({"event": "activated", "version": version})
 
     def report(self, version: str | None = None) -> dict[str, Any]:
-        """Metrics of a judge (default: the active one) on today's test set."""
+        """Metrics of a judge (default: the active one) on today's test set, plus the
+        out-of-fold report saved when it was trained."""
         j = self._load(version) if version else self.judge()
         rows, data = self._data(("test",), None)
-        return {"version": j.version, "T": j.T, **self._evaluate(j, rows, data)}
+        return {
+            "version": j.version,
+            "T": j.T,
+            **self._evaluate(j, rows, data),
+            "out_of_fold": j.meta.get("out_of_fold", {}),
+        }
 
     # ------------------------------------------------------------ log
     def _log(self, event: dict[str, Any]) -> None:

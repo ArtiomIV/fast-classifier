@@ -42,18 +42,6 @@ def evaluate(
             "precision": float((y[predicted] == c).mean()) if predicted.any() else None,
         }
     recalls = [v["recall"] for v in per_class.values() if v["recall"] is not None]
-    thresholds = []
-    for t in P.REPORT_THRESHOLDS:
-        decided = conf >= t
-        thresholds.append(
-            {
-                "threshold": t,
-                "decided": int(decided.sum()),
-                "decided_right": int((decided & right).sum()),
-                "decided_wrong": int((decided & ~right).sum()),
-                "left_to_a_human": int((~decided).sum()),
-            }
-        )
     out: dict[str, Any] = {
         "n": n,
         "accuracy": float(right.mean()),
@@ -62,16 +50,66 @@ def evaluate(
         "calibration_error": calibration_error(conf, right),
         "per_class": per_class,
         "confusion": {"classes": list(classes), "rows_true_cols_predicted": confusion.tolist()},
-        "if_threshold": thresholds,
+        "if_threshold": _if_threshold(conf, right),
     }
     if groups is not None and any(g is not None for g in groups):
-        by: dict[str, list[bool]] = {}
-        for g, r in zip(groups, right, strict=True):
-            by.setdefault(g or "(none)", []).append(bool(r))
+        by: dict[str, list[int]] = {}
+        for i, g in enumerate(groups):
+            by.setdefault(g or "(none)", []).append(i)
         out["per_group"] = {
-            g: {"n": len(v), "accuracy": float(np.mean(v))} for g, v in sorted(by.items())
+            g: {
+                "n": len(v),
+                "accuracy": float(right[v].mean()),
+                "if_threshold": _if_threshold(conf[v], right[v]),
+            }
+            for g, v in sorted(by.items())
         }
     return out
+
+
+def _if_threshold(conf: NDArray[np.float64], right: NDArray[np.bool_]) -> list[dict[str, Any]]:
+    """What each report threshold WOULD give: decided (right / wrong) and left to a human."""
+    out = []
+    for t in P.REPORT_THRESHOLDS:
+        decided = conf >= t
+        out.append(
+            {
+                "threshold": t,
+                "decided": int(decided.sum()),
+                "decided_right": int((decided & right).sum()),
+                "decided_wrong": int((decided & ~right).sum()),
+                "left_to_a_human": int((~decided).sum()),
+            }
+        )
+    return out
+
+
+def mistakes(
+    probs: NDArray[np.float64],
+    labels: Sequence[int],
+    classes: Sequence[str],
+    ids: Sequence[str],
+    groups: Sequence[str | None],
+) -> list[dict[str, Any]]:
+    """Every example the judge got wrong, the most confident first.
+
+    On out-of-fold answers, the top of this list is where to look for wrong
+    labels: a judge that never saw the example is very sure of another class.
+    """
+    y = np.asarray(labels, dtype=np.int64)
+    pred = probs.argmax(axis=1)
+    out = [
+        {
+            "id": ids[i],
+            "group": groups[i],
+            "label": classes[int(y[i])],
+            "answer": classes[int(pred[i])],
+            "confidence": float(probs[i, pred[i]]),
+            "label_probability": float(probs[i, y[i]]),
+        }
+        for i in np.flatnonzero(pred != y).tolist()
+    ]
+    return sorted(out, key=lambda m: (-m["confidence"], m["id"]))
 
 
 def calibration_error(
@@ -137,6 +175,29 @@ def format_report(m: dict[str, Any], title: str = "Test report") -> str:
             f"    {t['threshold']:.0%}: decided {t['decided']:>4} (right {t['decided_right']}, wrong {t['decided_wrong']}), "
             f"left to a human {t['left_to_a_human']}"
         )
-    for g, v in m.get("per_group", {}).items():
-        lines.append(f"  group {g}: {v['n']} examples, accuracy {v['accuracy']:.1%}")
+    if m.get("per_group"):
+        lines.append("  per group (decided wrong / left to a human, at each threshold):")
+        for g, v in m["per_group"].items():
+            th = "  ".join(
+                f"{t['threshold']:.0%} {t['decided_wrong']}/{t['left_to_a_human']}"
+                for t in v.get("if_threshold", [])
+            )
+            lines.append(f"    {g:<28} n={v['n']:<4} right {v['accuracy']:6.1%}   {th}")
+    return "\n".join(lines)
+
+
+def format_mistakes(items: Sequence[dict[str, Any]], limit: int) -> str:
+    if not items:
+        return "Out-of-fold mistakes: none."
+    lines = [
+        f"Out-of-fold mistakes, most confident first ({len(items)} in all; "
+        "check the labels at the top of the list first):"
+    ]
+    for m in items[:limit]:
+        lines.append(
+            f"  {m['id']:<20} {m['group'] or '':<28} label {m['label']:<12} "
+            f"answer {m['answer']:<12} {m['confidence']:6.1%}  (label {m['label_probability']:.1%})"
+        )
+    if len(items) > limit:
+        lines.append(f"  ... {len(items) - limit} more in the judge's .json file")
     return "\n".join(lines)

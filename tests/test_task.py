@@ -232,3 +232,15 @@ def test_the_judge_learns_from_train_and_val_never_test(task: Task) -> None:
         "test": sum(c["test"] for c in counts.values()),
     }
     assert meta["selection"]["method"] == "cross-validation" and meta["selection"]["folds"] == 5
+
+
+def test_the_out_of_fold_report_is_saved_with_the_judge(task: Task) -> None:
+    r = task.train()
+    oof = r["out_of_fold"]
+    counts = task.counts()
+    assert oof["n"] == sum(c["train"] + c["val"] for c in counts.values())  # the whole pool
+    assert oof["fold_mode"].endswith("stratified by class")  # 3 groups < 5
+    assert set(oof["per_group"]) == {"g0", "g1", "g2"}
+    assert sum(g["n"] for g in oof["per_group"].values()) == oof["n"]
+    assert all({"id", "label", "answer", "confidence"} <= set(m) for m in oof["mistakes"])
+    assert task.report()["out_of_fold"]["n"] == oof["n"]

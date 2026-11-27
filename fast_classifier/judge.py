@@ -245,16 +245,26 @@ def fit(
 def make_folds(
     ids: Sequence[str], labels: Sequence[int], groups: Sequence[str | None], k: int = P.CV_FOLDS
 ) -> tuple[list[int], str]:
-    """Assign every example of the learning pool to a cross-validation fold.
+    """Assign every example of the learning pool to one of ``k`` cross-validation folds.
 
-    With a group for every example and at least ``k`` groups: one group per
-    fold ("one group at a time": the judge is always tested on a group it
-    never saw). Otherwise ``k`` folds, stratified by class, deterministic
-    (sorted ids, fixed seed). An example (all its images) is always in one fold.
+    With a group for every example and at least ``k`` groups: whole groups are
+    packed into the folds, largest group first, each into the fold that is the
+    smallest at that moment. A group is never split, so the judge is always
+    tested on groups it never saw; the folds come out about the same size,
+    whatever the number of groups. Otherwise: ``k`` folds stratified by class.
+    Deterministic in both cases (ties broken by name / sorted ids, fixed seed).
     """
     if all(g is not None for g in groups) and len({*groups}) >= k:
-        order = sorted({str(g) for g in groups})
-        return [order.index(str(g)) for g in groups], "one group at a time"
+        size: dict[str, int] = {}
+        for g in groups:
+            size[str(g)] = size.get(str(g), 0) + 1
+        fold_of: dict[str, int] = {}
+        load = [0] * k
+        for g in sorted(size, key=lambda name: (-size[name], name)):
+            f = min(range(k), key=lambda i: (load[i], i))
+            fold_of[g] = f
+            load[f] += size[g]
+        return [fold_of[str(g)] for g in groups], f"{k} folds of whole groups"
     folds = [0] * len(ids)
     by_class: dict[int, list[int]] = {}
     for i, c in enumerate(labels):
@@ -272,7 +282,7 @@ def make_folds(
 
 def fit_cv(
     examples: Sequence[Example], scored: Sequence[bool], folds: Sequence[int], k: int
-) -> tuple[F64, F64, float, dict[str, Any]]:
+) -> tuple[F64, F64, float, dict[str, Any], F64]:
     """Choose L2 and T by cross-validation, then train the final judge on everything.
 
     For every L2 of the grid, each fold is answered by a judge trained on the
@@ -280,6 +290,9 @@ def fit_cv(
     per-class accuracy of those answers (T = 1), then lower loss; T = lowest
     loss of the same answers. Only ``scored`` examples (labelled by a person)
     count for the choice; all examples are learned from.
+
+    Also returns the out-of-fold answers (example x class probabilities) at the
+    chosen L2 and T: for every example, the answer of a judge that never saw it.
     """
     n_folds = max(folds) + 1
     if n_folds < 2:
@@ -311,6 +324,7 @@ def fit_cv(
         probs = np.stack([softmax(z / t).mean(axis=0) for z in logits])
         t_losses[t] = log_loss(probs[mask], labels[mask])
     T = min(t_losses, key=lambda t: t_losses[t])
+    oof = np.stack([softmax(z / T).mean(axis=0) for z in logits])
     W, b, info = train(examples, k, l2)
     selection = {
         "method": "cross-validation",
@@ -323,4 +337,4 @@ def fit_cv(
         "T_tried": t_losses,
         "final_training": info,
     }
-    return W, b, T, selection
+    return W, b, T, selection, oof

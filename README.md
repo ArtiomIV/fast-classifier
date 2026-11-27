@@ -196,8 +196,10 @@ Only the judge is trained. Steps:
 1. **Check the data.** Every class needs at least 20 examples (warning
    below 50). An *example* is a set of 1 to N images with one label (e.g. 3
    frames of one video; N is chosen when the task is created, and a very
-   short video may give fewer frames); a *group* is optional (e.g. the
-   evening it comes from) and is used for per-group metrics.
+   short video may give fewer frames); a *group* is optional: examples that
+   resemble each other because they come from the same source (the same
+   evening, patient, camera, production batch…). The tool does not know what
+   a group is; it keeps a group together when it tests, and reports per group.
 2. **Split 70 / 15 / 15** into *training*, *validation* and *test*,
    **by example** (frames of the same video never end up in different
    parts — they are near-duplicates and would inflate the scores), stratified
@@ -218,16 +220,33 @@ Only the judge is trained. Steps:
 5. **Choose the two knobs by cross-validation** on the *learning pool*
    (training + validation, 85 %): the L2 brake (this is what prevents
    learning by heart — not the number of passes) and the temperature T. The
-   pool is cut into 5 folds (stratified by class; with ≥ 5 groups, one group
-   per fold); each fold is answered by a judge that learned from the other
-   four, so every example gets an answer from a judge that never saw it, and
-   the knobs are chosen on all of those answers — not on a few dozen.
-   Implicit confirmations are learned from but never scored.
+   pool is cut into 5 folds; each fold is answered by a judge that learned
+   from the other four, so every example gets an *out-of-fold* answer from a
+   judge that never saw it, and the knobs are chosen on all of those answers
+   — not on a few dozen. Implicit confirmations are learned from but never
+   scored. How the 5 folds are cut:
+   - **every example has a group and there are ≥ 5 groups**: whole groups
+     are packed into the folds — largest group first, each into the fold
+     that is the smallest at that moment. A group is never split, so the
+     judge is always answered on groups it never saw (for us: evenings it
+     never saw — the real case); the folds come out about the same size
+     whether there are 11 groups or 300;
+   - **otherwise**: 5 folds drawn at random, stratified by class.
+
+   The out-of-fold answers are also kept as a second report (below).
 6. **Report on test**, data the judge never saw and no choice was made on:
    per-class accuracy, the mean of per-class accuracy, the confusion matrix,
    how honest the percentages are, and a table *"if your app used a
    threshold of 50 / 60 / 70 / 80 %, this many would be decided and this
-   many wrong"* — so the app can choose its own threshold.
+   many wrong"* — so the app can choose its own threshold. With groups, the
+   same per group.
+   **And the out-of-fold report**: the same metrics on the out-of-fold
+   answers of the whole pool (6× more examples than the test part). With
+   groups it is the honest *new-group* score — per group: right, decided
+   wrong and left to a person at each threshold — because the test part
+   shares its groups with the pool. Plus the **list of out-of-fold mistakes,
+   most confident first**: a judge that never saw an example is very sure
+   of another class — the first place to look for wrong labels.
 7. **Save** the judge as a new version (weights + a JSON with its metrics,
    the data it was trained on and the eye it belongs to). The saved judge
    learns from the **whole learning pool** (85 %) with the chosen knobs; the
@@ -520,7 +539,7 @@ measurement.
 | Optimiser | full-batch L-BFGS, history 10, ≤ 300 iterations, stop at change < 1e-9 or gradient < 1e-7 |
 | L2 brake | best of {1e-4, 1e-3, 1e-2, 3e-2, 1e-1} by 5-fold cross-validation on train + val (mean per-class accuracy, then loss) |
 | Temperature T | best of {2, 1.5, 1, 0.7, 0.5, 0.35, 0.25, 0.18, 0.12, 0.08, 0.05} on the same out-of-fold answers (loss) |
-| Folds | 5, stratified by class, fixed seed; one group per fold when every example has a group and there are ≥ 5 groups |
+| Folds | always 5. Every example has a group and there are ≥ 5 groups: whole groups packed into the folds (largest first, into the smallest fold; never split). Otherwise: stratified by class, fixed seed |
 | Final judge | learns from train + val (85 %) with the chosen knobs; test (15 %) never learned from |
 | Several images | mean of probabilities after T |
 | Split | 70 / 15 / 15 by example, stratified by class, fixed seed, permanent |
@@ -620,7 +639,7 @@ fast-classifier status my-task          # new examples, threshold, ready?
 fast-classifier improve my-task         # --force to retrain below the threshold
 fast-classifier versions my-task        # every judge, the active one starred
 fast-classifier activate my-task v002   # roll back / forward
-fast-classifier report my-task          # test report of the active judge on today's test set
+fast-classifier report my-task          # test report of the active judge + its out-of-fold report and mistakes
 fast-classifier --threads 7 add my-task --csv more.csv   # fewer CPU threads: the computer stays usable
 ```
 
@@ -646,7 +665,7 @@ Four layers, from the smallest to the whole:
 
 | Layer | What | Result |
 |---|---|---|
-| **Unit and integration tests** (71, `uv run pytest`) | preparation (grid sizes, patch order, refusals), eye files (SHA-256, damage, install, resumable download incl. a server returning 206/416), judge (class weights, **gradient vs finite differences**, L-BFGS on a quadratic, determinism, L2 effect, T effect, save/load without pickle), store (70/15/15 per class, implicit never in test, permanent parts, 8 threads writing), cross-validation folds (stratified, deterministic, by group) and knob choice, fingerprint memory (content keys, computed once, per eye), metrics and the promotion rule, the whole task flow (train, classify, confirm, correction, silence ≠ label, threshold counting, tie keeps the old judge, promotion and rollback, classify while improving), CLI end to end | all green; synthetic images only, real-eye tests opt-in |
+| **Unit and integration tests** (73, `uv run pytest`) | preparation (grid sizes, patch order, refusals), eye files (SHA-256, damage, install, resumable download incl. a server returning 206/416), judge (class weights, **gradient vs finite differences**, L-BFGS on a quadratic, determinism, L2 effect, T effect, save/load without pickle), store (70/15/15 per class, implicit never in test, permanent parts, 8 threads writing), cross-validation folds (stratified, deterministic; whole groups never split, 5 balanced folds even with 300 groups) and knob choice, out-of-fold report and mistakes list, fingerprint memory (content keys, computed once, per eye), metrics and the promotion rule, the whole task flow (train, classify, confirm, correction, silence ≠ label, threshold counting, tie keeps the old judge, promotion and rollback, classify while improving), CLI end to end | all green; synthetic images only, real-eye tests opt-in |
 | **Factory checks** (`tools/build_eye.py`, refuses to write a failing eye) | positions on 1,211 grids · preparation vs transformers on 11 image shapes · network vs transformers · ONNX Runtime vs PyTorch at batch 1/2/5/16 | ≤ 1.9e-6 · ≤ 1.2e-7 · ≤ 3.1e-6 · ≤ 3.1e-6 |
 | **Gates against the lab** (local data) | `check_eye_vs_lab.py`: package fingerprints vs the lab's · `check_judge_vs_torch.py`: numpy judge vs PyTorch judge | identical (0.0) on 352 videos, PyTorch never loaded · 0 of 280 answers different, loss equal or lower |
 | **End-to-end as a client** (`lab_end_to_end.py`) | CSV → new → add → train → classify / confirm → improve, on 352 real videos | below |
@@ -695,7 +714,7 @@ What the run taught us:
   pool holds only one or two evenings, random folds test the judge on videos
   from evenings it already knows, so T comes out a bit too sure for a new
   evening (whole-evening test below: 5 confident mistakes out of 65 decided).
-  With ≥ 5 evenings the tool switches to "one evening per fold", which
+  With ≥ 5 evenings the tool packs whole evenings into the folds, which
   measures exactly the new-evening case.
 - **Small test sets guard little.** A class needs ≥ 5 test examples to be
   protected by the promotion rule; with ~3 verdicts in test, rare classes are
@@ -742,7 +761,7 @@ not the frames.
 
 ```bash
 uv sync                                   # dev tools; run-time deps only, no PyTorch
-uv run pytest                             # 71 tests, synthetic images only
+uv run pytest                             # 73 tests, synthetic images only
 FAST_CLASSIFIER_TEST_EYE=<eye folder> uv run pytest   # + tests on the real eye
 uv run ruff check . && uv run ruff format --check . && uv run mypy fast_classifier
 

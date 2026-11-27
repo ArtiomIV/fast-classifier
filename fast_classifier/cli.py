@@ -10,8 +10,10 @@ from typing import Any
 
 from .errors import FastClassifierError
 from .eye import Eye, default_eye_dir, download, install_from, verify
-from .metrics import format_report
+from .metrics import format_mistakes, format_report
 from .task import Task
+
+MISTAKES_SHOWN = 25  # lines of the mistakes list in the text output (--json has all)
 
 
 def _out(args: argparse.Namespace, obj: Any, text: str | None = None) -> None:
@@ -87,14 +89,27 @@ def cmd_train(args: argparse.Namespace) -> None:
         + "\n".join(f"warning: {w}" for w in r["warnings"])
         + "\n"
         + format_report(r["test_metrics"])
+        + "\n\n"
+        + _out_of_fold_text(r["out_of_fold"])
     )
     _out(args, r, text)
+
+
+def _out_of_fold_text(oof: dict[str, Any]) -> str:
+    if not oof.get("n"):
+        return "No out-of-fold report (judge trained before method version 3)."
+    title = (
+        f"Out-of-fold report ({oof['fold_mode']}): "
+        "every answer from a judge that never saw the example"
+    )
+    return format_report(oof, title) + "\n\n" + format_mistakes(oof["mistakes"], MISTAKES_SHOWN)
 
 
 def cmd_report(args: argparse.Namespace) -> None:
     t = Task.open(Path(args.task))
     r = t.report(args.version)
-    _out(args, r, format_report(r, f"Judge {r['version']} (T {r['T']}) on the test set"))
+    text = format_report(r, f"Judge {r['version']} (T {r['T']}) on the test set")
+    _out(args, r, text + "\n\n" + _out_of_fold_text(r["out_of_fold"]))
 
 
 def cmd_classify(args: argparse.Namespace) -> None:

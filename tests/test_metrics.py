@@ -2,7 +2,14 @@ from __future__ import annotations
 
 import numpy as np
 
-from fast_classifier.metrics import calibration_error, evaluate, format_report, promotion
+from fast_classifier.metrics import (
+    calibration_error,
+    evaluate,
+    format_mistakes,
+    format_report,
+    mistakes,
+    promotion,
+)
 
 CLS = ["a", "b", "c"]
 
@@ -22,6 +29,9 @@ def test_evaluate_counts_and_confusion() -> None:
     assert m["confusion"]["rows_true_cols_predicted"] == [[1, 1, 0], [0, 2, 0], [1, 0, 1]]
     assert m["per_class"]["b"]["precision"] == 2 / 3
     assert m["per_group"]["g1"]["n"] == 3
+    g2_60 = next(t for t in m["per_group"]["g2"]["if_threshold"] if t["threshold"] == 0.6)
+    assert (g2_60["decided"], g2_60["decided_wrong"]) == (3, 1)
+    assert "per group" in format_report(m)
     t60 = next(t for t in m["if_threshold"] if t["threshold"] == 0.6)
     assert (t60["decided"], t60["decided_right"], t60["decided_wrong"]) == (6, 4, 2)
     assert "confusion" in format_report(m)
@@ -63,3 +73,21 @@ def test_promotion_rule() -> None:
         0
     ]  # c has < 5: unguarded
     assert not promotion(old, {"n": 0})[0]
+
+
+def test_mistakes_most_confident_first() -> None:
+    probs = np.array([[0.9, 0.05, 0.05], [0.2, 0.7, 0.1], [0.05, 0.05, 0.9], [0.6, 0.3, 0.1]])
+    labels = [0, 0, 1, 1]  # rows 1 (0.7 b, label a) and 2 (0.9 c, label b) are wrong; 3 too
+    out = mistakes(probs, labels, CLS, ["e0", "e1", "e2", "e3"], ["g", "g", "h", None])
+    assert [m["id"] for m in out] == ["e2", "e1", "e3"]
+    assert out[0] == {
+        "id": "e2",
+        "group": "h",
+        "label": "b",
+        "answer": "c",
+        "confidence": 0.9,
+        "label_probability": 0.05,
+    }
+    text = format_mistakes(out, limit=2)
+    assert "e2" in text and "1 more" in text
+    assert format_mistakes([], 5) == "Out-of-fold mistakes: none."
