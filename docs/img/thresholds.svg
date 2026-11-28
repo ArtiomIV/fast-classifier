@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 352" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="13">
+  <rect width="760" height="352" fill="#ffffff"/>
+  <text x="380" y="26" text-anchor="middle" font-size="16" font-weight="700" fill="#1f2328">If your app used a confidence threshold: what happens to 1,444 new-evening videos</text>
+  <text x="380" y="46" text-anchor="middle" fill="#57606a">out-of-fold answers of the boxing judge · the tool never applies a threshold, the app does</text>
+  <rect x="190" y="62" width="12" height="12" rx="2" fill="#257de0"/>
+  <text x="208" y="73" fill="#1f2328">decided, right</text>
+  <rect x="330" y="62" width="12" height="12" rx="2" fill="#f47230"/>
+  <text x="348" y="73" fill="#1f2328">decided, wrong</text>
+  <rect x="470" y="62" width="12" height="12" rx="2" fill="#00b894"/>
+  <text x="488" y="73" fill="#1f2328">left to a person</text>
+  <text x="108" y="113" text-anchor="end" fill="#1f2328" font-weight="700">50 %</text>
+  <rect x="120.0" y="96" width="467.4" height="24" rx="3" fill="#257de0"/>
+  <text x="353.7" y="113" text-anchor="middle" fill="#ffffff">1,214</text>
+  <rect x="589.4" y="96" width="40.0" height="24" rx="3" fill="#f47230"/>
+  <text x="609.5" y="136" text-anchor="middle" fill="#1f2328">104 wrong (7.2 %)</text>
+  <rect x="631.5" y="96" width="48.5" height="24" rx="3" fill="#00b894"/>
+  <text x="655.7" y="113" text-anchor="middle" fill="#1f2328">126</text>
+  <text x="108" y="167" text-anchor="end" fill="#1f2328" font-weight="700">60 %</text>
+  <rect x="120.0" y="150" width="431.6" height="24" rx="3" fill="#257de0"/>
+  <text x="335.8" y="167" text-anchor="middle" fill="#ffffff">1,121</text>
+  <rect x="553.6" y="150" width="23.9" height="24" rx="3" fill="#f47230"/>
+  <text x="565.6" y="190" text-anchor="middle" fill="#1f2328">62 wrong (4.3 %)</text>
+  <rect x="579.5" y="150" width="100.5" height="24" rx="3" fill="#00b894"/>
+  <text x="629.8" y="167" text-anchor="middle" fill="#1f2328">261</text>
+  <text x="108" y="221" text-anchor="end" fill="#1f2328" font-weight="700">70 %</text>
+  <rect x="120.0" y="204" width="391.2" height="24" rx="3" fill="#257de0"/>
+  <text x="315.6" y="221" text-anchor="middle" fill="#ffffff">1,016</text>
+  <rect x="513.2" y="204" width="13.9" height="24" rx="3" fill="#f47230"/>
+  <text x="520.1" y="244" text-anchor="middle" fill="#1f2328">36 wrong (2.5 %)</text>
+  <rect x="529.1" y="204" width="150.9" height="24" rx="3" fill="#00b894"/>
+  <text x="604.5" y="221" text-anchor="middle" fill="#1f2328">392</text>
+  <text x="108" y="275" text-anchor="end" fill="#1f2328" font-weight="700">80 %</text>
+  <rect x="120.0" y="258" width="315.3" height="24" rx="3" fill="#257de0"/>
+  <text x="277.7" y="275" text-anchor="middle" fill="#ffffff">819</text>
+  <rect x="437.3" y="258" width="6.5" height="24" rx="3" fill="#f47230"/>
+  <text x="440.6" y="298" text-anchor="middle" fill="#1f2328">17 wrong (1.2 %)</text>
+  <rect x="445.9" y="258" width="234.1" height="24" rx="3" fill="#00b894"/>
+  <text x="562.9" y="275" text-anchor="middle" fill="#1f2328">608</text>
+  <text x="380" y="342" text-anchor="middle" fill="#57606a">higher threshold → fewer wrong answers, more videos for a person to decide</text>
+</svg>

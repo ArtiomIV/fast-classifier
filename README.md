@@ -8,8 +8,9 @@ a careful *self-improvement loop* retrains the judge on new confirmed examples
 — and only keeps the new judge if it is measurably better.
 
 > **Status: lab project, version 0.1.0.dev0.** The library works end to end
-> and every number in this README was measured — including a full run on
-> real data ([End-to-end on real data](#end-to-end-on-real-data)). Not yet
+> and every number in this README was measured — including the full real
+> dataset it was built for: **1,698 videos from 14 evenings**
+> ([Results on the full dataset](#results-on-the-full-dataset)). Not yet
 > released: the eye file is not published, so for now it is built locally
 > with `tools/build_eye.py` (see [Using it](#using-it)).
 
@@ -19,7 +20,7 @@ a careful *self-improvement loop* retrains the judge on new confirmed examples
                        your confirmations & corrections ────┘  (self-improvement, gated)
 ```
 
-- **In:** a series of images (for example 3 frames of a video).
+- **In:** a series of images (for example 5 frames of a video).
 - **Out:** a probability distribution over *your* classes. Nothing else — no
   thresholds, no actions. What to do with a 55 % "fight" is your app's call.
 - **Needs:** Python 3.12, ~90 MB of libraries (onnxruntime, numpy, Pillow),
@@ -44,11 +45,12 @@ a careful *self-improvement loop* retrains the judge on new confirmed examples
 6. [What a task looks like on disk](#what-a-task-looks-like-on-disk)
 7. [Using it](#using-it)
 8. [How we tested it](#how-we-tested-it)
-9. [End-to-end on real data](#end-to-end-on-real-data) (incl. 3 frames or 5)
-10. [Limits](#limits-read-before-using)
-11. [Development](#development)
-12. [Roadmap](#roadmap)
-13. [Credits and licences](#credits-and-licences)
+9. [Results on the full dataset](#results-on-the-full-dataset) — 14 evenings, 1,698 videos
+10. [End-to-end on real data](#end-to-end-on-real-data) — the first 352 videos (incl. 3 frames or 5)
+11. [Limits](#limits-read-before-using)
+12. [Development](#development)
+13. [Roadmap](#roadmap)
+14. [Credits and licences](#credits-and-licences)
 
 ---
 
@@ -56,7 +58,7 @@ a careful *self-improvement loop* retrains the judge on new confirmed examples
 
 It started inside a production app for boxing events. Videomakers drop short
 clips into a folder during the evening, and each clip has to be sorted on
-arrival: **fight, ring entrance, verdict, audience, other**. A cloud
+arrival: **fight, corner, ring entrance, verdict, audience, other**. A cloud
 vision-language model did the job well — but the sorting must keep working
 **with no network**, and the system should **learn from the operator's own
 corrections**, evening after evening.
@@ -205,10 +207,10 @@ Only the judge is trained. Steps:
    parts — they are near-duplicates and would inflate the scores), stratified
    by class, with a fixed seed. An example's part never changes afterwards.
 3. **Balance the classes automatically.** Rare classes would otherwise be
-   ignored (in our boxing data 62 % of videos are fights, so "always fight"
-   is already 62 % right). Each class gets the weight
+   ignored (in our boxing data 56 % of videos are fights, so "always fight"
+   is already 56 % right). Each class gets the weight
    `total ÷ (K × examples of that class)`, so **every class counts the same
-   in total**. With our data a verdict counts ~9 times a fight. Nothing is
+   in total**. With our data a verdict counts ~8 times a fight. Nothing is
    duplicated or deleted; and balancing cannot *create* variety, which is
    why there is a minimum per class.
 4. **Learn the weights.** Start from zero; repeatedly compute the error
@@ -346,7 +348,7 @@ w_c = \frac{N}{K \, N_c} \qquad \Longrightarrow \qquad w_c \, N_c = \frac{N}{K} 
 $$
 
 Every class weighs the same in total. In our boxing data a verdict image
-weighs ~9 times a fight image.
+weighs ~8 times a fight image (951 fights, 113 verdicts).
 
 ### 4. The loss
 
@@ -426,7 +428,8 @@ are already computed.
 The first picks the brake that is right most often *per class* (so "always
 the frequent class" cannot win); the second picks the temperature that makes
 the percentages honest (it punishes both being too cautious and being sure
-and wrong). The boxing judge's curve (3 frames, 301 pool videos):
+and wrong). The boxing judge's curve on the full dataset (5 frames, 1,444
+pool videos from 14 evenings, folds of whole evenings):
 
 ![out-of-fold loss against T](docs/img/temperature.svg)
 
@@ -457,8 +460,9 @@ the last attempt.
 
 ## The lab notebook
 
-Everything below was measured on real data: **352 short videos from three
-boxing evenings** (A: 72, B: 209, C: 71), labelled by a person, 3 frames per
+Everything below was measured while the tool was being designed, on the
+first real data: **352 short videos from three boxing evenings** (A: 72,
+B: 209, C: 71), labelled by a person, 3 frames per
 video at 10 / 50 / 90 % of its length, on a laptop **Intel i9-12900H CPU,
 16 GB RAM, no GPU**. Where accuracy is quoted with "decided" and "silent
 errors", the measurement used the host app's rule (a class is *decided* above
@@ -669,6 +673,106 @@ Four layers, from the smallest to the whole:
 | **Factory checks** (`tools/build_eye.py`, refuses to write a failing eye) | positions on 1,211 grids · preparation vs transformers on 11 image shapes · network vs transformers · ONNX Runtime vs PyTorch at batch 1/2/5/16 | ≤ 1.9e-6 · ≤ 1.2e-7 · ≤ 3.1e-6 · ≤ 3.1e-6 |
 | **Gates against the lab** (local data) | `check_eye_vs_lab.py`: package fingerprints vs the lab's · `check_judge_vs_torch.py`: numpy judge vs PyTorch judge | identical (0.0) on 352 videos, PyTorch never loaded · 0 of 280 answers different, loss equal or lower |
 | **End-to-end as a client** (`lab_end_to_end.py`) | CSV → new → add → train → classify / confirm → improve, on 352 real videos | below |
+| **The full dataset** | `new` → `add` → `train` on 1,698 real videos from 14 evenings, 6 classes, 5 frames; out-of-fold on whole evenings; one evening held out for a blind check; `improve` on top | [below](#results-on-the-full-dataset) |
+
+---
+
+## Results on the full dataset
+
+The task the tool was built for, at its current size: **1,698 short phone
+videos from 14 boxing evenings** (2024 → 2026), labelled by hand with the
+same visual rules everywhere, **6 classes**, **5 frames** per video (at
+10 / 30 / 50 / 70 / 90 % of its length). Accidental recordings (black,
+still, unreadable) were taken out of the dataset first (4 videos). The
+evenings are numbered in date order; their names stay private.
+
+| Class | Videos | | Split (tool's own, fixed) | Videos |
+|---|---:|---|---|---:|
+| fight | 951 | | training | 1,189 |
+| other | 187 | | validation | 255 |
+| entrance | 180 | | test | 254 |
+| corner | 155 | | **learning pool** (training + validation) | **1,444** |
+| verdict | 113 | | | |
+| audience | 112 | | | |
+
+**Headline numbers** (knobs chosen by cross-validation on whole evenings:
+`L2 = 1e-4`, `T = 0.35`):
+
+| | Videos | Accuracy | Mean per-class accuracy | At 60 %: decided right / wrong / to a person |
+|---|---:|---:|---:|---|
+| **Test** (the tool's split) | 254 | **92.5 %** | **89.2 %** | 210 / **7** / 37 |
+| **Out-of-fold** (every evening answered by a judge that never saw it) | 1,444 | **88.2 %** | **82.3 %** | 1,121 / **62** / 261 |
+| **Blind evening** (judge trained on the other 13 evenings) | 131 | 79.4 % | 82.7 % | 81 / **7** / 43 |
+
+The out-of-fold row is the honest estimate for **a brand-new evening**: it is
+what the judge does on evenings it has never seen, and it is lower than the
+test row because test videos come from evenings the judge already knows.
+The blind evening is the hardest one of the 14 (a lot of backstage footage);
+its labels were reviewed once more after an earlier check, so that row is
+slightly optimistic (131 videos: measured before 3 accidental recordings of
+that evening were removed from the dataset).
+
+### Evening by evening
+
+![out-of-fold accuracy per evening](docs/img/evenings.svg)
+
+Thirteen evenings out of fourteen land between 83 % and 97 %. The weak one
+(evening 9) is the blind evening above: mostly warm-ups and changing-room
+footage, which the judge sometimes takes for a corner.
+
+### Per class
+
+| Class | Test recall | Test precision | Out-of-fold recall | Out-of-fold precision |
+|---|---:|---:|---:|---:|
+| fight | 97.2 % | 98.6 % | 96.2 % | 98.2 % |
+| corner | 82.6 % | 73.1 % | 75.8 % | 69.9 % |
+| entrance | 81.5 % | 84.6 % | 80.4 % | 73.2 % |
+| verdict | 100 % | 81.0 % | 91.7 % | 75.2 % |
+| audience | 88.2 % | 100 % | 85.3 % | 78.6 % |
+| other | 85.7 % | 92.3 % | 64.8 % | 85.1 % |
+
+The frequent, visually clear class (fight) is almost always right. The
+hard pairs are the ones a person also argues about: a boxer standing with
+the team (corner) vs warming up backstage (other), or waiting at the tunnel
+exit (entrance). Out-of-fold confusion matrix (rows = true, columns =
+answer):
+
+| | fight | corner | entrance | verdict | audience | other |
+|---|---:|---:|---:|---:|---:|---:|
+| **fight** | **778** | 8 | 11 | 8 | 3 | 1 |
+| **corner** | 5 | **100** | 11 | 5 | 4 | 7 |
+| **entrance** | 6 | 10 | **123** | 2 | 4 | 8 |
+| **verdict** | 1 | 1 | 5 | **88** | 1 | 0 |
+| **audience** | 1 | 5 | 5 | 1 | **81** | 2 |
+| **other** | 1 | 19 | 13 | 13 | 10 | **103** |
+
+### What a threshold buys
+
+The tool returns probabilities and never decides; the app that uses it sets
+a threshold under which a person looks. The report's
+*"if you used threshold X"* table, out-of-fold:
+
+![decided right, decided wrong, left to a person at each threshold](docs/img/thresholds.svg)
+
+At 60 %, 82 % of the videos are sorted with nobody looking (78 % right,
+4.3 % wrong without a warning); at 80 %, the silent mistakes drop to 1.2 %
+but 42 % of the videos go to a person.
+
+### Time
+
+On the laptop of the notebook (i9-12900H, no GPU): the eye takes about
+0.6 s per video at 5 frames, computed once per frame and remembered.
+A first training on the 1,698 videos (25 cross-validation fits + the final
+one + both reports) takes about a minute; an `improve()` on the same pool
+about 15 s, without loading the eye (the examples keep their fingerprints).
+
+### The self-improvement loop at this size
+
+The retraining trigger is $\max(50,\ 0.2 \cdot n)$ new examples: with 1,698
+examples, **340** confirmed or corrected videos. A forced `improve()` with
+nothing new produced a candidate with the same test score, and the
+promotion rule kept the old judge (*"not better: 89.2 % → 89.2 %"*): a
+retraining never replaces a judge with one that is merely equal.
 
 ---
 
@@ -797,6 +901,7 @@ run above.
 | A.10 | tests (synthetic images only — no real frames in this repository) | ✅ |
 | A.11 | documentation | ✅ |
 | A.12 | end-to-end check on the 352 videos, as a user would | ✅ |
+| A.12b | the full dataset: 1,698 videos, 14 evenings, 6 classes, 5 frames; one evening held out | ✅ |
 | A.13 | first release, with the eye attached | to do |
 
 ---
