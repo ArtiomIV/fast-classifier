@@ -810,4 +810,5 @@ run above.
 - **ONNX Runtime** — Microsoft, MIT License.
 - **"Language Models Can Rewrite Their Own Weights"** — arXiv 2611.21885, the
   method reproduced in step 2 of the notebook.
-- This repository's own licence: to be decided.
+- This repository's own licence: [MIT](LICENSE). The eye's weights keep their
+  own licence (Apache 2.0, above).
