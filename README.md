@@ -32,6 +32,7 @@ a careful *self-improvement loop* retrains the judge on new confirmed examples
 ## Contents
 
 1. [Why this exists](#why-this-exists)
+   - [What it can be used for](#what-it-can-be-used-for)
 2. [How it works](#how-it-works)
    - [Before and after](#before-and-after-what-we-changed-in-siglip-2)
    - [The eye](#1-the-eye-siglip-2-naflex-frozen)
@@ -43,14 +44,16 @@ a careful *self-improvement loop* retrains the judge on new confirmed examples
 4. [The lab notebook: what we tried and measured](#the-lab-notebook)
 5. [Fixed parameters](#fixed-parameters)
 6. [What a task looks like on disk](#what-a-task-looks-like-on-disk)
-7. [Using it](#using-it)
-8. [How we tested it](#how-we-tested-it)
-9. [Results on the full dataset](#results-on-the-full-dataset) — 14 evenings, 1,698 videos
-10. [End-to-end on real data](#end-to-end-on-real-data) — the first 352 videos (incl. 3 frames or 5)
-11. [Limits](#limits-read-before-using)
-12. [Development](#development)
-13. [Roadmap](#roadmap)
-14. [Credits and licences](#credits-and-licences)
+7. [What makes it work well](#what-makes-it-work-well) — distinct classes, and the trouble with "everything else"
+8. [Preparing your dataset](#preparing-your-dataset) — from a folder of frames to a trained judge
+9. [Using it](#using-it)
+10. [How we tested it](#how-we-tested-it)
+11. [Results on the full dataset](#results-on-the-full-dataset) — 14 evenings, 1,698 videos
+12. [End-to-end on real data](#end-to-end-on-real-data) — the first 352 videos (incl. 3 frames or 5)
+13. [Limits](#limits-read-before-using)
+14. [Development](#development)
+15. [Roadmap](#roadmap)
+16. [Credits and licences](#credits-and-licences)
 
 ---
 
@@ -68,6 +71,41 @@ these frames well on an ordinary laptop CPU, and can improve itself without
 ever getting worse?* This repository is the answer, written as a general
 tool. Nothing in it is about boxing: the boxing classes are just one task
 that a user trained.
+
+### What it can be used for
+
+Any job of the form **"look at one picture (or a few) and say which of my
+categories it belongs to"**, where the categories are about *what the scene
+shows*. The eye was trained by Google on a very broad set of images; the
+judge is the only part that learns your categories. For example:
+
+| Task | Classes (yours) | Images per example |
+|---|---|---|
+| Sorting the clips of an event as they arrive | fight · corner · entrance · verdict · audience · other | 5 frames of the clip |
+| Routing incoming product photos | front · back · detail · packaging · damaged | 1 photo |
+| Quality control on a production line | good · scratch · dent · missing part | 1–3 photos from fixed cameras |
+| Camera traps | empty · deer · boar · fox · person | a burst of 3 shots |
+| Document intake | ID card · invoice · receipt · handwritten note | 1 scan |
+| Tagging video archives | studio · outdoor · crowd · close-up · graphics | 3–5 frames |
+
+What you set, once per task:
+
+- **the classes** (at least 2), each with an optional description (Python
+  API: `Task.create(folder, [("fight", "two boxers exchanging punches"), …])`;
+  the command line takes the names);
+- **how many images make one example** (1 to 64): a photo, a burst, the
+  frames of a video. Fewer is allowed for a given example (a very short
+  video), never more;
+- **the groups** of your examples (optional, recommended): what makes some
+  examples near-copies of each other — the same evening, the same camera,
+  the same production batch;
+- in *your* app, not in the tool: **the confidence threshold** under which a
+  person decides. The tool only returns probabilities, with a report that
+  shows what each threshold would give.
+
+What it is **not** for: counting, reading text, finding tiny details,
+understanding motion, locating things in the image (no boxes, no masks).
+See [Limits](#limits-read-before-using).
 
 ---
 
@@ -573,6 +611,171 @@ ever replaced.
 
 ---
 
+## What makes it work well
+
+The judge is a single layer on top of fingerprints: it can only separate
+classes whose fingerprints **sit in different places**. The eye puts images
+that *mean* different things in different places, so the rule of thumb is
+simple: **the more visibly distinct your classes are, the better the judge
+does** — and no amount of training fixes two classes that look the same.
+
+The boxing task shows both ends (out-of-fold recall, 14 evenings):
+
+| Class | Recall | What it looks like |
+|---|---:|---|
+| fight | **96.2 %** | two boxers exchanging punches in the ring — unmistakable |
+| verdict | 91.7 % | referee between the two boxers, an arm raised |
+| audience | 85.3 % | rows of people facing the camera |
+| entrance | 80.4 % | a boxer walking — close to "a boxer standing" |
+| corner | 75.8 % | a boxer standing with the team — close to warm-up and entrance |
+| other | **64.8 %** | "everything else" — see below |
+
+### The trouble with "everything else"
+
+`other` in the boxing task means backstage, changing rooms, warm-ups,
+award ceremonies, a coach alone in the stands… It is defined **by exclusion**
+("none of the above"), so it has no look of its own: its examples are
+scattered all over the fingerprint space, next to every other class. That
+shows in two ways:
+
+- it has the **lowest recall** (64.8 %): a third of its videos are taken for
+  something else;
+- its mistakes go **everywhere** — out of 159 `other` videos, the judge said
+  corner 19 times, entrance 13, verdict 13, audience 10. A warm-up with gloves
+  on looks like a corner; a backstage corridor looks like an entrance.
+
+The other classes are rarely taken for `other` (it receives few mistakes,
+so its *precision* stays at 85 %): the judge has learnt that "other" is a
+risky answer and gives it only when it is sure.
+
+What helps, in order of effect:
+
+1. **Split the catch-all when you can.** If "everything else" contains a few
+   frequent, recognisable scenes (here: backstage warm-up, changing room,
+   awards), give each its own class; keep a small `other` for the truly
+   rare. Each new class needs its 20+ examples.
+2. **Give it many and varied examples.** A catch-all needs more examples
+   than a clear class, from as many groups as possible: every kind of
+   "else" it should cover.
+3. **Write down the border rules and apply them everywhere** (next section).
+   Most confusions sit on borders people argue about too.
+4. **Let the app's threshold catch the rest.** A catch-all's answers are
+   less confident: at 60 % many of them go to a person instead of being
+   wrong in silence.
+
+### Rules for good classes
+
+- **Visible in the images.** "A fight that ended by KO" is not a class the
+  frames can show; "boxer on the floor" is.
+- **One answer per example.** Classes must not overlap. If an example can
+  honestly be two things, write which one wins (in the boxing rules: a
+  mixed clip is what most of its frames show).
+- **Same rules for every group.** A class that means one thing on Monday's
+  data and another on Friday's teaches the judge noise.
+- **Balanced enough.** Rare classes are weighted up automatically, but
+  weighting cannot invent variety: 20 examples minimum per class, 50+
+  recommended.
+
+---
+
+## Preparing your dataset
+
+### 1. Collect and cut
+
+Put the images of each example where the CSV can reach them, with paths
+relative to the CSV file. Any layout works; one folder per example is the
+easiest to check by eye:
+
+```
+my-dataset/
+├── examples.csv
+└── frames/
+    ├── clip-0001/  f10.jpg  f30.jpg  f50.jpg  f70.jpg  f90.jpg
+    ├── clip-0002/  f10.jpg  f30.jpg  f50.jpg  f70.jpg  f90.jpg
+    └── …
+```
+
+- **Images**: anything Pillow opens (JPEG, PNG, WebP…), converted to RGB.
+  Keep them moderately sized — the eye works at about 256 patches of
+  16 × 16 pixels whatever you give it; 640 px on the long side is plenty.
+  Images over 64 megapixels, or 128× taller than wide, are refused.
+- **From a video**: take the frames at **fixed positions of its length**
+  (the boxing task uses 10 / 30 / 50 / 70 / 90 %), always the same way —
+  your app must cut the frames of new videos exactly as you cut the
+  training ones. Avoid the very first and last frames (black, fades).
+- **Same number of images per example** whenever you can. The task fixes
+  the maximum when it is created; a shorter example is accepted and
+  counted in the report.
+
+### 2. Label
+
+One row per example in `examples.csv`:
+
+```csv
+id,class,images,group
+clip-0001,fight,frames/clip-0001/f10.jpg|frames/clip-0001/f30.jpg|frames/clip-0001/f50.jpg|frames/clip-0001/f70.jpg|frames/clip-0001/f90.jpg,evening-01
+clip-0002,corner,frames/clip-0002/f10.jpg|frames/clip-0002/f30.jpg|frames/clip-0002/f50.jpg|frames/clip-0002/f70.jpg|frames/clip-0002/f90.jpg,evening-01
+clip-0153,verdict,frames/clip-0153/f10.jpg|frames/clip-0153/f30.jpg|frames/clip-0153/f50.jpg|frames/clip-0153/f70.jpg|frames/clip-0153/f90.jpg,evening-02
+```
+
+- `id`: unique, any text without control characters (up to 200 chars).
+  Keep it stable: it is how you later confirm or correct an example.
+- `class`: exactly one of the task's class names.
+- `images`: 1 to N paths separated by `|`.
+- `group`: optional but **strongly recommended**. Examples of the same group
+  are kept together when the judge is tested, so the scores measure what you
+  care about: *a new evening, a new camera, a new batch*. With 5 or more
+  groups, cross-validation uses whole groups; with fewer, it falls back to
+  random folds and the scores come out a little optimistic.
+
+**Write your labelling rules down** — a page with each class, what it
+includes, what it does not, and how borderline cases are decided — and
+apply them to every group. In the boxing task, writing the visual rules and
+relabelling the 15 videos that broke them raised the mean per-class
+accuracy on a held-out evening from 79.2 % to 82.7 % (corner: 75 % → 90 %),
+with the same data otherwise.
+
+### 3. Clean
+
+- **Remove what is not an example of anything**: accidental recordings,
+  black or frozen clips, test shots. Left in, they are labelled as some real
+  class and teach the judge that class looks like nothing.
+- **Remove duplicates across groups**: the same file delivered twice would
+  sit on both sides of a test.
+- **Check the counts** before training:
+
+```bash
+fast-classifier new my-task --classes fight,corner,entrance,verdict,audience,other --images-per-example 5
+fast-classifier add my-task --csv my-dataset/examples.csv
+fast-classifier counts my-task     # per class and part; flags a class under 20 (training refuses it), warns under 50
+```
+
+### 4. Train, then read the mistakes
+
+```bash
+fast-classifier train my-task      # judge v001 + test report + out-of-fold report
+fast-classifier --json report my-task
+```
+
+The report's **out-of-fold mistakes** (in `judges/v001.json`, also in
+`report --json`) are listed **most confident first**: each one is an example
+that a judge which never saw it was sure belongs to another class. The top
+of that list is where wrong labels hide:
+
+```json
+{"id": "clip-0412", "group": "evening-07", "label": "other", "answer": "corner",
+ "confidence": 0.97, "label_probability": 0.01}
+```
+
+Look at the images: either the label is wrong (fix it in the CSV and `add`
+again — a changed label counts as a new example for the next training), or
+the rule between the two classes is unclear (write it down, apply it to all
+groups). Repeat until the top of the list is made of honest borderline
+cases. Then let the app collect confirmations, and let
+[self-improvement](#5-self-improvement) take it from there.
+
+---
+
 ## Using it
 
 ### Install
@@ -852,6 +1055,9 @@ not the frames.
   one by one).
 - **It needs examples.** ~20 per class minimum; more and more varied is
   better. There is no zero-shot mode.
+- **It is only as good as the classes are distinct.** Classes that look the
+  same, or a catch-all "everything else", stay weaker however long you
+  train: see [What makes it work well](#what-makes-it-work-well).
 - Measured on one domain (boxing evenings, vertical phone video). For another
   task, trust your own test report, not ours.
 - Images 128× taller than wide (or more) are rejected.
