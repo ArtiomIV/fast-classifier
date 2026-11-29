@@ -43,10 +43,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fast_classifier._files import sha256_file
 from fast_classifier.eye import EYE_FILES, MANIFEST, Eye, eye_id_of, verify
 
-# Words of a path of the building computer, or of a stack trace. Specific words
-# only: two random weight bytes easily look like "X:\".
+# Words of a user's home folder or of a Python stack trace. Specific words only:
+# two random weight bytes easily look like "X:\".
 LEAKS = re.compile(
-    rb'ivan1|Progetti|Desktop|AppData|\\Users\\|/home/|/Users/|File "|site-packages|\.py", line',
+    rb'\\Users\\|/home/|/Users/|File "|site-packages|\.py", line',
     re.IGNORECASE,
 )
 
