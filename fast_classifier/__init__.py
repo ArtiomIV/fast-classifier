@@ -27,7 +27,7 @@ from .eye import (
 )
 from .task import Example, Task
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = [
     "OFFICIAL_EYE",

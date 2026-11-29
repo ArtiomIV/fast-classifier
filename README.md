@@ -7,7 +7,7 @@ train on your own examples turns fingerprints into class probabilities; and
 a careful *self-improvement loop* retrains the judge on new confirmed examples
 — and only keeps the new judge if it is measurably better.
 
-> **Status: version 0.1.0, first release.** The library works end to end
+> **Status: version 0.1.1.** The library works end to end
 > and every number in this README was measured — including the full real
 > dataset it was built for: **1,698 videos from 14 evenings**
 > ([Results on the full dataset](#results-on-the-full-dataset)). The eye is
@@ -790,14 +790,14 @@ cases. Then let the app collect confirmations, and let
 ### Install
 
 ```bash
-uv add "fast-classifier @ git+https://github.com/ArtiomIV/fast-classifier@v0.1.0"
-# or: pip install "git+https://github.com/ArtiomIV/fast-classifier@v0.1.0"
+uv add "fast-classifier @ git+https://github.com/ArtiomIV/fast-classifier@v0.1.1"
+# or: pip install "git+https://github.com/ArtiomIV/fast-classifier@v0.1.1"
 # pulls onnxruntime, numpy, Pillow — never PyTorch. Not on PyPI (yet).
 ```
 
 That is all: **the eye downloads by itself** the first time something needs
 it (`Eye.open()`, `Task.open(...)`, any command that looks at images). It is
-the official eye of this version — its URL and the SHA-256 of both files are
+the official eye of this version — its URL and the SHA-256 of its files are
 written in the package — fetched once from the
 [v0.1.0 release](https://github.com/ArtiomIV/fast-classifier/releases/tag/v0.1.0)
 (371 MB, resumable), checked, and from then on used without any network. A
@@ -1160,6 +1160,7 @@ run above.
 | — | MIT licence, public repository | ✅ |
 | — | first app using it: a boxing-video review app, tested on real evenings (its judge lives in a separate repository, not here) | ✅ |
 | A.13 | release 0.1.0: the eye attached (build metadata removed, same fingerprints), downloaded by itself and pinned by SHA-256, typed package (`py.typed`) | ✅ |
+| — | 0.1.1: the eye-cleaning tool looks for generic path words, never a computer's names (same eye as 0.1.0) | ✅ |
 | next | continuous integration on Windows and Linux (macOS to decide) | to do |
 | next | PyPI package | to decide |
 

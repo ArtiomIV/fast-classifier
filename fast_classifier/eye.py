@@ -55,6 +55,7 @@ BATCH = 16  # images per ONNX call when embedding many
 # with any other content is refused. It is the eye 1ad06001... (the one every
 # result in the README was measured with) with its build metadata removed.
 OFFICIAL_EYE: dict[str, Any] = {
+    # the eye is attached to the v0.1.0 release; later versions use the same eye
     "url": "https://github.com/ArtiomIV/fast-classifier/releases/download/v0.1.0",
     "eye_id": "1ad060017f76356e193a78e2b7f7ea8bddd7867a8834e031e3e4e68c44016e02",
     "sha256": {
