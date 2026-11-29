@@ -67,5 +67,7 @@ def real_eye_dir() -> Path:
 def _isolated_home(
     tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Tests never touch the real user data folder (eye, fingerprint memory)."""
+    """Tests never touch the real user data folder (eye, fingerprint memory) and never
+    download the official eye: the tests of the download turn this off themselves."""
     monkeypatch.setenv("FAST_CLASSIFIER_HOME", str(tmp_path_factory.mktemp("home")))
+    monkeypatch.setenv("FAST_CLASSIFIER_OFFLINE", "1")

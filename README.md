@@ -7,12 +7,12 @@ train on your own examples turns fingerprints into class probabilities; and
 a careful *self-improvement loop* retrains the judge on new confirmed examples
 — and only keeps the new judge if it is measurably better.
 
-> **Status: lab project, version 0.1.0.dev0.** The library works end to end
+> **Status: version 0.1.0, first release.** The library works end to end
 > and every number in this README was measured — including the full real
 > dataset it was built for: **1,698 videos from 14 evenings**
-> ([Results on the full dataset](#results-on-the-full-dataset)). Not yet
-> released: the eye file is not published, so for now it is built locally
-> with `tools/build_eye.py` (see [Using it](#using-it)).
+> ([Results on the full dataset](#results-on-the-full-dataset)). The eye is
+> attached to the [v0.1.0 release](https://github.com/ArtiomIV/fast-classifier/releases/tag/v0.1.0)
+> and downloads by itself the first time it is needed (see [Using it](#using-it)).
 
 ```
  images ──► EYE (SigLIP 2, frozen) ──► fingerprints ──► JUDGE (yours) ──► {class: probability}
@@ -24,8 +24,8 @@ a careful *self-improvement loop* retrains the judge on new confirmed examples
 - **Out:** a probability distribution over *your* classes. Nothing else — no
   thresholds, no actions. What to do with a 55 % "fight" is your app's call.
 - **Needs:** Python 3.12, ~90 MB of libraries (onnxruntime, numpy, Pillow),
-  a 372 MB model file downloaded once. No GPU, no network at run time, no
-  PyTorch at run time.
+  a 371 MB model file downloaded once (by itself, verified with SHA-256). No
+  GPU, no network after that first download, no PyTorch at run time.
 
 ---
 
@@ -141,7 +141,7 @@ The eye is the **image half** of [SigLIP 2](https://huggingface.co/google/siglip
 |---|---|
 | Layers | 12 transformer layers (attention + MLP) + an attention-pooling head |
 | Weights | 92.9 M (the text half, 282 M, is removed — we never need it) |
-| File | 372 MB, 32-bit floats, ONNX |
+| File | 371 MB, 32-bit floats, ONNX (no build metadata) |
 | Output | one 768-number fingerprint per image |
 
 **It is never trained here.** Google trained it on billions of images, so it
@@ -324,11 +324,20 @@ Rules that keep the loop from making itself worse:
   the old judge's own answers, so they go to training and validation but
   **never to the test set** — there they would make the old judge look
   perfect and block every honest improvement.
+- **Send the right kind (a rule for the app).** If an app sends *only the
+  corrections* as explicit and everything else as implicit, the only explicit
+  examples that reach the test set are the ones the old judge got wrong: the
+  test then looks bad for the old judge and promotion becomes too easy. A
+  person who looked at an item and agreed with it is an **explicit**
+  confirmation; use implicit only for items nobody really checked but whose
+  class nobody changed while working on them.
 - **Classes never change by themselves.** An example with an unknown class is
   refused; changing classes is a new setup by a person.
 - **Every version is kept**; going back is one command.
 - **The judge remembers its eye** (SHA-256): a judge is refused if the eye on
-  disk is a different one.
+  disk is a different one. (An eye whose file differs only in build metadata
+  keeps the identity of the one it was cleaned from: see
+  [Development](#development).)
 
 ---
 
@@ -781,17 +790,39 @@ cases. Then let the app collect confirmations, and let
 ### Install
 
 ```bash
-uv add fast-classifier            # or pip, once published: pulls onnxruntime, numpy, Pillow — never PyTorch
-fast-classifier eye install <folder>        # an eye folder (e.g. an unpacked release)
-fast-classifier eye download <url>          # or straight from a URL (resumable)
-fast-classifier eye check                   # re-verify every file with SHA-256
+uv add "fast-classifier @ git+https://github.com/ArtiomIV/fast-classifier@v0.1.0"
+# or: pip install "git+https://github.com/ArtiomIV/fast-classifier@v0.1.0"
+# pulls onnxruntime, numpy, Pillow — never PyTorch. Not on PyPI (yet).
 ```
 
-The eye goes to the user data folder (`%LOCALAPPDATA%\fast-classifier\eye`
-on Windows, `~/Library/Application Support/fast-classifier/eye` on macOS,
-`~/.local/share/fast-classifier/eye` on Linux; override with
-`FAST_CLASSIFIER_HOME`, or pass `--eye <folder>` to any command). Until the
-first release, build it yourself: see [Development](#development).
+That is all: **the eye downloads by itself** the first time something needs
+it (`Eye.open()`, `Task.open(...)`, any command that looks at images). It is
+the official eye of this version — its URL and the SHA-256 of both files are
+written in the package — fetched once from the
+[v0.1.0 release](https://github.com/ArtiomIV/fast-classifier/releases/tag/v0.1.0)
+(371 MB, resumable), checked, and from then on used without any network. A
+file with any other content is refused.
+
+```bash
+fast-classifier eye download                # fetch it now (e.g. while installing), not at first use
+fast-classifier eye check                   # re-verify every file with SHA-256
+fast-classifier eye install <folder>        # or copy an eye from a folder (an offline PC)
+fast-classifier eye download <url>          # or from another URL holding the three files
+```
+
+- **No network, ever:** set `FAST_CLASSIFIER_OFFLINE=1` (or call
+  `Eye.open(download=False)`); a missing eye is then an `EyeError` that says
+  what to run. An eye folder you pass yourself (`Eye.open(folder)`,
+  `--eye <folder>`) is never downloaded.
+- **Where it goes:** the user data folder (`%LOCALAPPDATA%\fast-classifier\eye`
+  on Windows, `~/Library/Application Support/fast-classifier/eye` on macOS,
+  `~/.local/share/fast-classifier/eye` on Linux); override with
+  `FAST_CLASSIFIER_HOME`.
+- **An app** can show its own progress bar:
+  `ensure_eye(progress=lambda name, done, total: ...)` (bytes; total 0 = unknown).
+  Without one, a single warning line is logged when the download starts.
+- To build the eye yourself from Google's weights instead, see
+  [Development](#development).
 
 ### Set up a task (once)
 
@@ -872,7 +903,7 @@ Four layers, from the smallest to the whole:
 
 | Layer | What | Result |
 |---|---|---|
-| **Unit and integration tests** (73, `uv run pytest`) | preparation (grid sizes, patch order, refusals), eye files (SHA-256, damage, install, resumable download incl. a server returning 206/416), judge (class weights, **gradient vs finite differences**, L-BFGS on a quadratic, determinism, L2 effect, T effect, save/load without pickle), store (70/15/15 per class, implicit never in test, permanent parts, 8 threads writing), cross-validation folds (stratified, deterministic; whole groups never split, 5 balanced folds even with 300 groups) and knob choice, out-of-fold report and mistakes list, fingerprint memory (content keys, computed once, per eye), metrics and the promotion rule, the whole task flow (train, classify, confirm, correction, silence ≠ label, threshold counting, tie keeps the old judge, promotion and rollback, classify while improving), CLI end to end | all green; synthetic images only, real-eye tests opt-in |
+| **Unit and integration tests** (87, `uv run pytest`) | preparation (grid sizes, patch order, refusals), eye files (SHA-256, damage, install, resumable download incl. a server returning 206/416, progress), the official eye (every file pinned, a swapped file refused, downloaded once then never again, offline switch, a given folder never downloaded, the manifest and the identity pinned too), judge (class weights, **gradient vs finite differences**, L-BFGS on a quadratic, determinism, L2 effect, T effect, save/load without pickle), store (70/15/15 per class, implicit never in test, permanent parts, 8 threads writing), cross-validation folds (stratified, deterministic; whole groups never split, 5 balanced folds even with 300 groups) and knob choice, out-of-fold report and mistakes list, fingerprint memory (content keys, computed once, per eye), metrics and the promotion rule, the whole task flow (train, classify, confirm, correction, silence ≠ label, threshold counting, tie keeps the old judge, promotion and rollback, classify while improving), CLI end to end | all green; synthetic images only, real-eye tests opt-in |
 | **Factory checks** (`tools/build_eye.py`, refuses to write a failing eye) | positions on 1,211 grids · preparation vs transformers on 11 image shapes · network vs transformers · ONNX Runtime vs PyTorch at batch 1/2/5/16 | ≤ 1.9e-6 · ≤ 1.2e-7 · ≤ 3.1e-6 · ≤ 3.1e-6 |
 | **Gates against the lab** (local data) | `check_eye_vs_lab.py`: package fingerprints vs the lab's · `check_judge_vs_torch.py`: numpy judge vs PyTorch judge | identical (0.0) on 352 videos, PyTorch never loaded · 0 of 280 answers different, loss equal or lower |
 | **End-to-end as a client** (`lab_end_to_end.py`) | CSV → new → add → train → classify / confirm → improve, on 352 real videos | below |
@@ -1071,13 +1102,29 @@ not the frames.
 
 ```bash
 uv sync                                   # dev tools; run-time deps only, no PyTorch
-uv run pytest                             # 73 tests, synthetic images only
+uv run pytest                             # 87 tests, synthetic images only, no network
 FAST_CLASSIFIER_TEST_EYE=<eye folder> uv run pytest   # + tests on the real eye
 uv run ruff check . && uv run ruff format --check . && uv run mypy fast_classifier
 
 uv sync --group factory                   # PyTorch & co, only to build the eye
 HF_HUB_OFFLINE=1 uv run python tools/build_eye.py models/eye
+
+# remove build metadata from an existing eye, keeping its identity
+uv run --no-project --with onnx==1.23.2 --with-editable . python tools/clean_eye.py models/eye models/eye-clean --images <frames>
 ```
+
+**Build metadata.** PyTorch's ONNX export writes, for every node, the Python
+stack trace that produced it — with the absolute paths of the computer that
+built it. ONNX Runtime never reads them, and they do not belong in a public
+file. `build_eye.py` removes them before the checks. `tools/clean_eye.py`
+removes them from an eye built before that, and refuses to write the result
+if any path is left, if the graph changed beyond its metadata, or if a
+single fingerprint differs by a single bit on the test images (12 synthetic
+shapes + a folder of real frames). Because the network is the same, the clean
+manifest keeps the old eye's `eye_id`: every task, judge and fingerprint
+memory made with it keeps working. The official v0.1.0 eye is such an eye:
+the one every number in this README was measured with (`1ad06001…`), cleaned
+(3,202 metadata entries removed; identical fingerprints on 672 images).
 
 `tools/build_eye.py` refuses to write an eye unless every check passes:
 positions equal to PyTorch's on 1,211 grids (≤ 2e-6), preparation equal to
@@ -1108,7 +1155,13 @@ run above.
 | A.11 | documentation | ✅ |
 | A.12 | end-to-end check on the 352 videos, as a user would | ✅ |
 | A.12b | the full dataset: 1,698 videos, 14 evenings, 6 classes, 5 frames; one evening held out | ✅ |
-| A.13 | first release, with the eye attached | to do |
+| — | knobs by cross-validation: always 5 folds of whole groups, out-of-fold report, mistakes list (method version 3) | ✅ |
+| — | fingerprint memory (content-keyed, per eye) and `--threads` | ✅ |
+| — | MIT licence, public repository | ✅ |
+| — | first app using it: a boxing-video review app, tested on real evenings (its judge lives in a separate repository, not here) | ✅ |
+| A.13 | release 0.1.0: the eye attached (build metadata removed, same fingerprints), downloaded by itself and pinned by SHA-256, typed package (`py.typed`) | ✅ |
+| next | continuous integration on Windows and Linux (macOS to decide) | to do |
+| next | PyPI package | to decide |
 
 ---
 

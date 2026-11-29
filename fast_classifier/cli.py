@@ -9,7 +9,15 @@ from pathlib import Path
 from typing import Any
 
 from .errors import FastClassifierError
-from .eye import Eye, default_eye_dir, download, install_from, verify
+from .eye import (
+    Eye,
+    default_eye_dir,
+    download,
+    download_official,
+    eye_id_of,
+    install_from,
+    verify,
+)
 from .metrics import format_mistakes, format_report
 from .task import Task
 
@@ -24,7 +32,12 @@ def _out(args: argparse.Namespace, obj: Any, text: str | None = None) -> None:
 
 
 def _eye(args: argparse.Namespace) -> Eye:
-    return Eye.open(Path(args.eye) if args.eye else None, args.threads, cache=not args.no_cache)
+    return Eye.open(
+        Path(args.eye) if args.eye else None,
+        args.threads,
+        cache=not args.no_cache,
+        progress=_DownloadProgress(),
+    )
 
 
 def _progress(done: int, total: int) -> None:
@@ -32,21 +45,38 @@ def _progress(done: int, total: int) -> None:
         print(f"  {done}/{total} examples", file=sys.stderr)
 
 
+class _DownloadProgress:
+    """Prints a download's progress to stderr, one line every 10 %."""
+
+    def __init__(self) -> None:
+        self.shown: dict[str, int] = {}
+
+    def __call__(self, name: str, done: int, total: int) -> None:
+        if not total:
+            return
+        step = min(10, done * 10 // total)
+        if step > self.shown.get(name, -1):
+            self.shown[name] = step
+            print(f"  {name}: {done / 1e6:.0f} / {total / 1e6:.0f} MB", file=sys.stderr)
+
+
 def cmd_eye(args: argparse.Namespace) -> None:
     dest = Path(args.dest) if args.dest else default_eye_dir()
     if args.action == "install":
+        if not args.source:
+            raise ValueError("eye install needs the folder to install from")
         path = install_from(Path(args.source), dest)
     elif args.action == "download":
-        path = download(args.source, dest)
+        if args.source:
+            path = download(args.source, dest, progress=_DownloadProgress())
+        else:
+            print(f"downloading the official eye to {dest} ...", file=sys.stderr)
+            path = download_official(dest, _DownloadProgress())
     else:
         path = dest
         verify(dest, force=True)
-    m = verify(path)
-    _out(
-        args,
-        {"eye": str(path), "eye_id": m["files"]["eye.onnx"]["sha256"]},
-        f"eye OK at {path} (id {m['files']['eye.onnx']['sha256'][:12]}...)",
-    )
+    eye_id = eye_id_of(verify(path))
+    _out(args, {"eye": str(path), "eye_id": eye_id}, f"eye OK at {path} (id {eye_id[:12]}...)")
 
 
 def cmd_new(args: argparse.Namespace) -> None:
@@ -181,7 +211,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("eye", help="install, download or check the eye")
     s.add_argument("action", choices=["install", "download", "check"])
-    s.add_argument("source", nargs="?", help="folder (install) or URL (download)")
+    s.add_argument(
+        "source", nargs="?", help="folder (install) or URL (download; default: the official eye)"
+    )
     s.add_argument("--dest", help="where to put it (default: the user data folder)")
     s.set_defaults(fn=cmd_eye)
 

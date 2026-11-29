@@ -16,12 +16,21 @@ from .errors import (
     NotTrainedError,
     TaskError,
 )
-from .eye import Eye, default_eye_dir, download, install_from
+from .eye import (
+    OFFICIAL_EYE,
+    Eye,
+    default_eye_dir,
+    download,
+    download_official,
+    ensure_eye,
+    install_from,
+)
 from .task import Example, Task
 
-__version__ = "0.1.0.dev0"
+__version__ = "0.1.0"
 
 __all__ = [
+    "OFFICIAL_EYE",
     "DatasetError",
     "Example",
     "Eye",
@@ -34,5 +43,7 @@ __all__ = [
     "__version__",
     "default_eye_dir",
     "download",
+    "download_official",
+    "ensure_eye",
     "install_from",
 ]

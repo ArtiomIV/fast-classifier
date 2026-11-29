@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fast-classifier"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "Universal image classifier for a plain CPU: a frozen SigLIP 2 eye on ONNX Runtime plus a small judge trained on your own examples, with a gated self-improvement loop."
 readme = "README.md"
 requires-python = ">=3.12"

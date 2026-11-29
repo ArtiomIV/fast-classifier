@@ -34,6 +34,7 @@ import numpy as np
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # clean_eye
 from fast_classifier.images import grid_size, prepare
 from fast_classifier.params import EMBED_DIM, MAX_PATCHES, PATCH
 from fast_classifier.positions import Positions
@@ -201,6 +202,13 @@ def main() -> None:
         dynamo=True,
         external_data=False,
     )
+    # the export stores stack traces with this computer's paths: never ship them
+    import onnx
+    from clean_eye import strip_build_metadata
+
+    model = onnx.load(str(onnx_path))
+    print(f"build metadata removed: {strip_build_metadata(model)} entries")
+    onnx.save(model, str(onnx_path))
     sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
     worst = 0.0
     rng = np.random.default_rng(3)
